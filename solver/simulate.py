@@ -1,6 +1,6 @@
 """Shift simulation on the city graph with real-time re-planning.
 
-1. Plan: POI travel matrices by Dijkstra on the traffic graph, then the chosen
+1. Plan: POI travel matrices by A* on the traffic graph (cached), then the chosen
    algorithm (default SA) produces the allocation and stop order.
 2. Execute: every leg between stops is expanded into a road path (A*), with
    times for each edge and each service operation.
@@ -9,7 +9,7 @@
    frozen at that moment (a van on an edge finishes that edge), the graph is
    updated and the remaining work is re-planned from the current state:
      * repair  - same task order, new fastest paths (A*),
-     * replan  - short simulated annealing warm-started from the repaired plan.
+     * replan  - short SA + local search warm-started from the repaired plan.
    The better of the two (decoder objective) is executed.
 4. Output: route sheets, executed timeline, metrics (makespan = max van time)
    and a JSON log for visualisation.
@@ -24,12 +24,12 @@ import time
 from .algorithms import solve_problem
 from .decoder import decode
 from .graph import CityGraph
-from .model import C, D, DEPOT, P, Problem
+from .model import C, D, DEFAULT_MAKESPAN_WEIGHT, DEPOT, P, Problem
 
 EPS = 1e-9
 
 
-def graph_problem(case, graph, stations=None, vans=None, makespan_weight=0.01):
+def graph_problem(case, graph, stations=None, vans=None, makespan_weight=DEFAULT_MAKESPAN_WEIGHT):
     """Problem on the road graph. ``stations``: current station state (list of
     dicts); ``vans``: current van states -> virtual start nodes and budgets."""
     case = copy.deepcopy(case)
@@ -77,8 +77,8 @@ def routes_to_perm(prob, routes):
 
 
 class Simulation:
-    def __init__(self, case, algo="sa", seed=0, graph_seed=0, plan_time=None,
-                 replan_time=0.5, time_scale=1.0):
+    def __init__(self, case, algo="sa_ls", seed=0, graph_seed=0, plan_time=None,
+                 replan_time=0.5, time_scale=1.0, makespan_weight=DEFAULT_MAKESPAN_WEIGHT):
         self.case = case
         self.algo = algo
         self.seed = seed
@@ -87,6 +87,7 @@ class Simulation:
         self.plan_time = plan_time
         self.replan_time = replan_time
         self.time_scale = time_scale
+        self.makespan_weight = makespan_weight
         self.svc = case["service_minutes_per_scooter"]
         self.trucks = case["trucks"]
         self.events_log = []
@@ -95,7 +96,7 @@ class Simulation:
     # ----------------------------------------------------------- plan ---
     def initial_plan(self):
         t = time.perf_counter()
-        prob = graph_problem(self.case, self.graph)
+        prob = graph_problem(self.case, self.graph, makespan_weight=self.makespan_weight)
         res, perm, info = solve_problem(prob, self.algo, self.seed, self.plan_time, self.time_scale)
         self.prob = prob
         self.history = [{"moves": [], "stops": []} for _ in self.trucks]
@@ -221,15 +222,18 @@ class Simulation:
         elif event["type"] == "unblock":
             g.unblock(e)
         elif event["type"] == "jam":
-            g.edges[e]["mult"] *= event.get("factor", 3.0)
+            g.jam(e, event.get("factor", 3.0))
         affected = [s["id"] for s in states if e in s["future_edges"]]
         t_start = time.perf_counter()
-        prob = graph_problem(self.case, g, stations=self.stations, vans=states)
+        calls0 = getattr(g, "astar_calls", 0)
+        prob = graph_problem(self.case, g, stations=self.stations, vans=states,
+                             makespan_weight=self.makespan_weight)
+        astar_calls = getattr(g, "astar_calls", 0) - calls0
         warm = routes_to_perm(prob, [s["remaining"] for s in states])
         repair = decode(prob, warm)
         best, best_perm, how = repair, warm, "repair"
         if self.replan_time > 0 and prob.work_tokens:
-            res, perm, _ = solve_problem(prob, "sa", self.seed, self.replan_time, 1.0, start=warm)
+            res, perm, _ = solve_problem(prob, "sa_ls", self.seed, self.replan_time, 1.0, start=warm)
             if res.objective < repair.objective - EPS:
                 best, best_perm, how = res, perm, "replan"
         best = decode(prob, best_perm, build=True)
@@ -237,7 +241,7 @@ class Simulation:
         compute = time.perf_counter() - t_start
         u, v = g.edges[e]["u"], g.edges[e]["v"]
         rec = {"time": t, "type": event["type"], "edge": e, "edge_nodes": [u, v],
-               "affected_vans": affected, "decision": how,
+               "affected_vans": affected, "decision": how, "astar_recomputed_pairs": astar_calls,
                "objective_repair": repair.objective, "objective_final": best.objective,
                "compute_s": compute}
         self.events_log.append(rec)
@@ -259,9 +263,9 @@ class Simulation:
         for e in cands:
             if e in g.blocked or e in busy:
                 continue
-            g.block(e)
+            g.blocked.add(e)  # connectivity test only, path cache untouched
             ok = g.connected()
-            g.unblock(e)
+            g.blocked.discard(e)
             if ok:
                 return e
         raise RuntimeError("no edge can be blocked")
@@ -360,12 +364,13 @@ class Simulation:
                 "route_sheets": self.route_sheets(), "metrics": self.metrics()}
 
 
-def run_simulation(case, algo="sa", events=None, seed=0, graph_seed=0, plan_time=None,
-                   replan_time=0.5, auto_blocks=2):
+def run_simulation(case, algo="sa_ls", events=None, seed=0, graph_seed=0, plan_time=None,
+                   replan_time=0.5, auto_blocks=2, makespan_weight=DEFAULT_MAKESPAN_WEIGHT):
     """Plan, execute with events, validate. ``events``: list of dicts
     {"time": minute, "type": "block"|"unblock"|"jam", "edge": id (optional for block)}.
     Without events, ``auto_blocks`` accidents are generated on vans' paths."""
-    sim = Simulation(case, algo, seed, graph_seed, plan_time, replan_time)
+    sim = Simulation(case, algo, seed, graph_seed, plan_time, replan_time,
+                     makespan_weight=makespan_weight)
     sim.initial_plan()
     if events is None:
         horizon = max([f["moves"][-1]["t1"] for f in sim.future if f["moves"]], default=0.0)
@@ -383,7 +388,7 @@ def main():
     from pathlib import Path
     ap = argparse.ArgumentParser(description="Simulate a shift on the city graph with road blocking")
     ap.add_argument("case", type=Path)
-    ap.add_argument("--algo", default="sa")
+    ap.add_argument("--algo", default="sa_ls")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--graph-seed", type=int, default=0)
     ap.add_argument("--blocks", type=int, default=2, help="automatic accidents when no --event")
@@ -391,6 +396,7 @@ def main():
                     help="TIME:block[:EDGE] | TIME:unblock:EDGE | TIME:jam:EDGE[:FACTOR]")
     ap.add_argument("--plan-time", type=float)
     ap.add_argument("--replan-time", type=float, default=0.5)
+    ap.add_argument("--makespan-weight", type=float, default=DEFAULT_MAKESPAN_WEIGHT)
     ap.add_argument("--output", type=Path, help="JSON log for visualisation")
     a = ap.parse_args()
     case = json.loads(a.case.read_text(encoding="utf-8-sig"))
@@ -405,14 +411,15 @@ def main():
             if len(parts) > 3:
                 ev["factor"] = float(parts[3])
             events.append(ev)
-    sim = run_simulation(case, a.algo, events, a.seed, a.graph_seed, a.plan_time, a.replan_time, a.blocks)
+    sim = run_simulation(case, a.algo, events, a.seed, a.graph_seed, a.plan_time, a.replan_time,
+                         a.blocks, a.makespan_weight)
     m = sim.metrics()
     print(f"case {case['id']} ({case['period']}), algorithm {a.algo}")
     for p in sim.plans[:1]:
         print(f"initial plan: score {p['score']:.1f}, computed in {p['compute_s']:.2f}s")
     for ev in sim.events_log:
         print(f"t={ev['time']:6.1f} min  {ev['type']} edge {ev['edge']} {ev['edge_nodes']}  affected {ev['affected_vans'] or '-'}"
-              f"  -> {ev['decision']} (objective {ev['objective_repair']:.1f} -> {ev['objective_final']:.1f},"
+              f"  A* pairs {ev['astar_recomputed_pairs']}  -> {ev['decision']} (objective {ev['objective_repair']:.1f} -> {ev['objective_final']:.1f},"
               f" {ev['compute_s'] * 1000:.0f} ms)")
     for sheet in sim.route_sheets():
         print(f"\n{sheet['truck_id']}:")

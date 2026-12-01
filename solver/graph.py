@@ -11,9 +11,11 @@
     night   - free flow.
 * ``blocked`` edges (accidents, road repairs) have infinite travel time.
 
-Shortest paths: Dijkstra (one source -> all, used for POI time matrices) and
-A* (point-to-point, used for re-routing) with the admissible heuristic
-straight-line distance / maximum free-flow speed.
+Shortest paths: A* only (Lecture 6) with the admissible heuristic
+straight-line distance / maximum free-flow speed (traffic multipliers are >= 1,
+so the heuristic never overestimates). Travel matrices are built from A* per
+pair and cached together with the roads each path uses; a blocked or jammed
+road invalidates only the pairs whose path used it (incremental re-planning).
 """
 
 import heapq
@@ -137,6 +139,7 @@ class CityGraph:
             else:
                 jam = 1.0
             d["mult"] = jam * (1.0 + 0.15 * rng.random()) if jam > 1 else 1.0
+        self.clear_cache()
 
     def edge_minutes(self, e):
         if e in self.blocked:
@@ -144,11 +147,28 @@ class CityGraph:
         d = self.edges[e]
         return d["km"] / SPEED[d["cls"]] * 60 * d["mult"]
 
+    def _refresh_weights(self):
+        self._w = [self.edge_minutes(e) for e in range(len(self.edges))]
+
+    # -------------------------------------------------- road events ---
     def block(self, e):
+        """Accident / road repair: edge becomes impassable. Only cached
+        paths that used this edge are invalidated (they get longer)."""
         self.blocked.add(e)
+        self._invalidate(e)
+
+    def jam(self, e, factor):
+        """Traffic jam on one road: travel time multiplied by ``factor``."""
+        self.edges[e]["mult"] *= factor
+        if factor >= 1:
+            self._invalidate(e)
+        else:
+            self.clear_cache()
 
     def unblock(self, e):
+        """Road reopened: any path may become shorter -> drop the cache."""
         self.blocked.discard(e)
+        self.clear_cache()
 
     def edge_between(self, u, v):
         for w, e in self.adj[u]:
@@ -157,39 +177,25 @@ class CityGraph:
         return None
 
     # ---------------------------------------------------- shortest paths ---
-    def dijkstra(self, src):
-        """Fastest paths from src: (minutes, km, parent) lists."""
-        n = len(self.xy)
-        dist = [math.inf] * n
-        km = [math.inf] * n
-        parent = [-1] * n
-        dist[src] = 0.0
-        km[src] = 0.0
-        heap = [(0.0, src)]
-        while heap:
-            d, u = heapq.heappop(heap)
-            if d > dist[u]:
-                continue
-            for v, e in self.adj[u]:
-                w = self.edge_minutes(e)
-                nd = d + w
-                if nd < dist[v]:
-                    dist[v] = nd
-                    km[v] = km[u] + self.edges[e]["km"]
-                    parent[v] = u
-                    heapq.heappush(heap, (nd, v))
-        return dist, km, parent
-
     def heuristic(self, u, goal):
         (x1, y1), (x2, y2) = self.xy[u], self.xy[goal]
         return math.hypot(x2 - x1, y2 - y1) / MAX_SPEED * 60
 
     def astar(self, src, goal):
         """A* fastest path. Returns (minutes, km, [nodes]) or (inf, inf, [])."""
+        w = self.__dict__.get("_w")
+        if w is None or len(w) != len(self.edges):
+            self._refresh_weights()
+            w = self._w
+        xy, adj, edges = self.xy, self.adj, self.edges
+        gx, gy = xy[goal]
+        k = 60.0 / MAX_SPEED
+        hyp = math.hypot
         g_cost = {src: 0.0}
         km = {src: 0.0}
         parent = {src: None}
-        heap = [(self.heuristic(src, goal), 0.0, src)]
+        x0, y0 = xy[src]
+        heap = [(hyp(gx - x0, gy - y0) * k, 0.0, src)]
         closed = set()
         expanded = 0
         while heap:
@@ -205,26 +211,68 @@ class CityGraph:
                 return g, km[goal], path[::-1]
             closed.add(u)
             expanded += 1
-            for v, e in self.adj[u]:
-                w = self.edge_minutes(e)
-                if w == math.inf or v in closed:
+            for v, e in adj[u]:
+                we = w[e]
+                if we == math.inf or v in closed:
                     continue
-                ng = g + w
+                ng = g + we
                 if ng < g_cost.get(v, math.inf):
                     g_cost[v] = ng
-                    km[v] = km[u] + self.edges[e]["km"]
+                    km[v] = km[u] + edges[e]["km"]
                     parent[v] = u
-                    heapq.heappush(heap, (ng + self.heuristic(v, goal), ng, v))
+                    xv, yv = xy[v]
+                    heapq.heappush(heap, (ng + hyp(gx - xv, gy - yv) * k, ng, v))
         self.last_expanded = expanded
         return math.inf, math.inf, []
 
+    # ------------------------------------------------------- path cache ---
+    def clear_cache(self):
+        self._refresh_weights()
+        self._cache = {}        # (a, b), a <= b -> (minutes, km, edge ids)
+        self._by_edge = {}      # edge id -> set of cached pairs using it
+
+    def _invalidate(self, e):
+        if "_cache" not in self.__dict__:
+            self.clear_cache()
+            return
+        self._w[e] = self.edge_minutes(e)
+        for key in self._by_edge.pop(e, ()):
+            entry = self._cache.pop(key, None)
+            if entry:
+                for other in entry[2]:
+                    if other != e:
+                        self._by_edge.get(other, set()).discard(key)
+
+    def pair(self, a, b):
+        """Cached A* result between graph nodes a and b (roads are two-way)."""
+        if "_cache" not in self.__dict__:
+            self.clear_cache()
+        if a == b:
+            return 0.0, 0.0
+        key = (a, b) if a < b else (b, a)
+        entry = self._cache.get(key)
+        if entry is None:
+            minutes, km, path = self.astar(*key)
+            used = self.path_edges(path)
+            entry = (minutes, km, used)
+            self._cache[key] = entry
+            for e in used:
+                self._by_edge.setdefault(e, set()).add(key)
+            self.astar_calls = getattr(self, "astar_calls", 0) + 1
+        return entry[0], entry[1]
+
     def matrices(self, nodes):
-        """Travel minutes and km between the given graph nodes (Dijkstra)."""
-        tm, km = [], []
-        for s in nodes:
-            dist, k, _ = self.dijkstra(s)
-            tm.append([dist[t] for t in nodes])
-            km.append([k[t] for t in nodes])
+        """Travel km and minutes between the given graph nodes: A* per pair,
+        cached; after a block/jam only pairs whose path used the changed road
+        are recomputed."""
+        n = len(nodes)
+        km = [[0.0] * n for _ in range(n)]
+        tm = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            for j in range(i + 1, n):
+                t, d = self.pair(nodes[i], nodes[j])
+                tm[i][j] = tm[j][i] = t
+                km[i][j] = km[j][i] = d
         return km, tm
 
     def path_edges(self, path):

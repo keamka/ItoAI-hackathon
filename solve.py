@@ -1,10 +1,10 @@
 """Solve one benchmark case and print the allocation plan and route sheets.
 
-    python solve.py benchmarks/cases/hard_night_s11.json --algo tabu --output results/plan.json
+    python solve.py benchmarks/cases/hard_night_s11.json --algo sa_ls --output results/plan.json
 
 The solution is checked by benchmarks/benchmark.py evaluate (Euclidean model).
 For the road graph with traffic and road blocking use:
-    python -m solver.simulate CASE --algo tabu --blocks 2 --output results/simulations/x.json
+    python -m solver.simulate CASE --algo sa_ls --blocks 2 --output results/simulations/x.json
 """
 
 import argparse
@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 import benchmark as B  # noqa: E402
 
 from solver.algorithms import ALGORITHMS, solve  # noqa: E402
+from solver.model import DEFAULT_MAKESPAN_WEIGHT  # noqa: E402
 
 
 def route_sheet(case, solution):
@@ -50,13 +51,15 @@ def route_sheet(case, solution):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("case", type=Path)
-    ap.add_argument("--algo", default="tabu", choices=list(ALGORITHMS))
+    ap.add_argument("--algo", default="sa_ls", choices=list(ALGORITHMS))
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--time", type=float, help="search budget, seconds")
+    ap.add_argument("--makespan-weight", type=float, default=DEFAULT_MAKESPAN_WEIGHT,
+                    help="objective = score + w * makespan")
     ap.add_argument("--output", type=Path, help="solution JSON (benchmark format)")
     a = ap.parse_args()
     case = json.loads(a.case.read_text(encoding="utf-8-sig"))
-    sol, info = solve(case, a.algo, seed=a.seed, time_limit=a.time)
+    sol, info = solve(case, a.algo, seed=a.seed, time_limit=a.time, makespan_weight=a.makespan_weight)
     m = B.evaluate(case, sol)
     print(f"{case['id']}: {len(case['stations'])} zones, {len(case['trucks'])} vans, algorithm {a.algo}, "
           f"{info['runtime_s']:.2f}s")

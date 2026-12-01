@@ -5,8 +5,9 @@ import time
 
 from .construct import greedy_solve
 from .decoder import decode
+from .hybrid import local_search_only, sa_local_search
 from .local_search import hill_climbing, simulated_annealing, tabu_search
-from .model import Problem
+from .model import DEFAULT_MAKESPAN_WEIGHT, Problem
 from .population import ant_colony, genetic_algorithm, particle_swarm
 
 
@@ -19,6 +20,8 @@ ALGORITHMS = {
     "hc": hill_climbing,
     "sa": simulated_annealing,
     "tabu": tabu_search,
+    "ls": local_search_only,
+    "sa_ls": sa_local_search,
     "ga": genetic_algorithm,
     "aco": ant_colony,
     "pso": particle_swarm,
@@ -29,6 +32,8 @@ DESCRIPTIONS = {
     "hc": "Stochastic hill climbing (greedy start)",
     "sa": "Simulated annealing (greedy start)",
     "tabu": "Tabu search (greedy start)",
+    "ls": "Local search only: descent + perturbation restarts (ablation)",
+    "sa_ls": "Simulated annealing + local search (descent at start, on new best, polish)",
     "ga": "Genetic algorithm, PMX + tournament",
     "aco": "Ant colony optimization",
     "pso": "Particle swarm optimization, random keys",
@@ -45,7 +50,7 @@ def default_time_limit(prob):
     return 2.0
 
 
-def solve_problem(prob, algo="sa", seed=0, time_limit=None, time_scale=1.0, start=None):
+def solve_problem(prob, algo="sa_ls", seed=0, time_limit=None, time_scale=1.0, start=None):
     """Run ``algo`` on a Problem. Returns (Decoded, perm, info)."""
     rng = random.Random(seed)
     t0 = time.perf_counter()
@@ -64,8 +69,9 @@ def solve_problem(prob, algo="sa", seed=0, time_limit=None, time_scale=1.0, star
     return res, perm, info
 
 
-def solve(case, algo="sa", seed=0, time_limit=None, time_scale=1.0):
+def solve(case, algo="sa_ls", seed=0, time_limit=None, time_scale=1.0,
+          makespan_weight=DEFAULT_MAKESPAN_WEIGHT):
     """Solve a benchmark case (Euclidean model). Returns (solution, info)."""
-    prob = Problem(case)
+    prob = Problem(case, makespan_weight=makespan_weight)
     res, _, info = solve_problem(prob, algo, seed, time_limit, time_scale)
     return res.as_solution(prob), info

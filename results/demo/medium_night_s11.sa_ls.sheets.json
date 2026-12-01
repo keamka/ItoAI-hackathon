@@ -1,0 +1,611 @@
+{
+  "metrics": {
+    "unmet_target": 1,
+    "uncollected": 15,
+    "target_coverage": 0.9930555555555556,
+    "collection_coverage": 0.8529411764705882,
+    "distance_km": 146.1247558668818,
+    "vehicle_minutes": 443.2495117337636,
+    "score": 996.1247558668817,
+    "routes": [
+      {
+        "truck_id": "v0",
+        "distance_km": 46.04990483916674,
+        "minutes": 149.0998096783335
+      },
+      {
+        "truck_id": "v1",
+        "distance_km": 52.19639191023667,
+        "minutes": 146.39278382047334
+      },
+      {
+        "truck_id": "v2",
+        "distance_km": 47.87845911747837,
+        "minutes": 147.75691823495674
+      }
+    ]
+  },
+  "route_sheets": [
+    {
+      "truck_id": "v0",
+      "legs": [
+        {
+          "from": "depot",
+          "to": "s013",
+          "km": 0.592,
+          "travel_min": 1.18,
+          "arrive_min": 1.18,
+          "done_min": 2.68,
+          "actions": {
+            "pickup": 3
+          },
+          "load_after": 3
+        },
+        {
+          "from": "s013",
+          "to": "s017",
+          "km": 0.458,
+          "travel_min": 0.92,
+          "arrive_min": 3.6,
+          "done_min": 5.6,
+          "actions": {
+            "pickup": 4
+          },
+          "load_after": 7
+        },
+        {
+          "from": "s017",
+          "to": "s006",
+          "km": 1.511,
+          "travel_min": 3.02,
+          "arrive_min": 8.62,
+          "done_min": 11.12,
+          "actions": {
+            "pickup": 5
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s006",
+          "to": "s008",
+          "km": 4.018,
+          "travel_min": 8.04,
+          "arrive_min": 19.16,
+          "done_min": 24.66,
+          "actions": {
+            "drop": 11
+          },
+          "load_after": 1
+        },
+        {
+          "from": "s008",
+          "to": "s021",
+          "km": 1.351,
+          "travel_min": 2.7,
+          "arrive_min": 27.36,
+          "done_min": 29.36,
+          "actions": {
+            "pickup": 4
+          },
+          "load_after": 5
+        },
+        {
+          "from": "s021",
+          "to": "s010",
+          "km": 3.419,
+          "travel_min": 6.84,
+          "arrive_min": 36.2,
+          "done_min": 39.7,
+          "actions": {
+            "pickup": 7
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s010",
+          "to": "s012",
+          "km": 1.944,
+          "travel_min": 3.89,
+          "arrive_min": 43.58,
+          "done_min": 49.58,
+          "actions": {
+            "drop": 12
+          },
+          "load_after": 0
+        },
+        {
+          "from": "s012",
+          "to": "s001",
+          "km": 2.233,
+          "travel_min": 4.47,
+          "arrive_min": 54.05,
+          "done_min": 56.55,
+          "actions": {
+            "pickup": 5
+          },
+          "load_after": 5
+        },
+        {
+          "from": "s001",
+          "to": "s022",
+          "km": 4.66,
+          "travel_min": 9.32,
+          "arrive_min": 65.87,
+          "done_min": 68.37,
+          "actions": {
+            "pickup": 5
+          },
+          "load_after": 10
+        },
+        {
+          "from": "s022",
+          "to": "s016",
+          "km": 0.859,
+          "travel_min": 1.72,
+          "arrive_min": 70.09,
+          "done_min": 75.09,
+          "actions": {
+            "drop": 10
+          },
+          "load_after": 0
+        },
+        {
+          "from": "s016",
+          "to": "s002",
+          "km": 3.836,
+          "travel_min": 7.67,
+          "arrive_min": 82.76,
+          "done_min": 86.76,
+          "actions": {
+            "pickup": 8
+          },
+          "load_after": 8
+        },
+        {
+          "from": "s002",
+          "to": "s020",
+          "km": 2.947,
+          "travel_min": 5.89,
+          "arrive_min": 92.65,
+          "done_min": 96.65,
+          "actions": {
+            "drop": 8
+          },
+          "load_after": 0
+        },
+        {
+          "from": "s020",
+          "to": "s019",
+          "km": 2.953,
+          "travel_min": 5.91,
+          "arrive_min": 102.56,
+          "done_min": 108.06,
+          "actions": {
+            "pickup": 6,
+            "collect": 5
+          },
+          "load_after": 11
+        },
+        {
+          "from": "s019",
+          "to": "s007",
+          "km": 5.522,
+          "travel_min": 11.04,
+          "arrive_min": 119.1,
+          "done_min": 122.6,
+          "actions": {
+            "drop": 3,
+            "collect": 4
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s007",
+          "to": "s000",
+          "km": 4.94,
+          "travel_min": 9.88,
+          "arrive_min": 132.48,
+          "done_min": 134.48,
+          "actions": {
+            "drop": 3,
+            "collect": 1
+          },
+          "load_after": 10
+        },
+        {
+          "from": "s000",
+          "to": "depot",
+          "km": 4.808,
+          "travel_min": 9.62,
+          "arrive_min": 144.1,
+          "done_min": 149.1,
+          "actions": {
+            "unload": 10
+          },
+          "load_after": 0
+        }
+      ],
+      "finish_min": 149.1
+    },
+    {
+      "truck_id": "v1",
+      "legs": [
+        {
+          "from": "depot",
+          "to": "s018",
+          "km": 6.07,
+          "travel_min": 12.14,
+          "arrive_min": 12.14,
+          "done_min": 16.14,
+          "actions": {
+            "pickup": 8
+          },
+          "load_after": 8
+        },
+        {
+          "from": "s018",
+          "to": "s014",
+          "km": 2.492,
+          "travel_min": 4.98,
+          "arrive_min": 21.12,
+          "done_min": 23.12,
+          "actions": {
+            "pickup": 1,
+            "collect": 3
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s014",
+          "to": "s000",
+          "km": 4.252,
+          "travel_min": 8.5,
+          "arrive_min": 31.63,
+          "done_min": 37.63,
+          "actions": {
+            "drop": 9,
+            "collect": 3
+          },
+          "load_after": 6
+        },
+        {
+          "from": "s000",
+          "to": "depot",
+          "km": 4.808,
+          "travel_min": 9.62,
+          "arrive_min": 47.24,
+          "done_min": 50.24,
+          "actions": {
+            "unload": 6
+          },
+          "load_after": 0
+        },
+        {
+          "from": "depot",
+          "to": "s003",
+          "km": 4.796,
+          "travel_min": 9.59,
+          "arrive_min": 59.83,
+          "done_min": 62.83,
+          "actions": {
+            "pickup": 2,
+            "collect": 4
+          },
+          "load_after": 6
+        },
+        {
+          "from": "s003",
+          "to": "s012",
+          "km": 0.806,
+          "travel_min": 1.61,
+          "arrive_min": 64.45,
+          "done_min": 66.95,
+          "actions": {
+            "collect": 5
+          },
+          "load_after": 11
+        },
+        {
+          "from": "s012",
+          "to": "s005",
+          "km": 1.613,
+          "travel_min": 3.23,
+          "arrive_min": 70.17,
+          "done_min": 71.67,
+          "actions": {
+            "drop": 1,
+            "collect": 2
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s005",
+          "to": "s004",
+          "km": 0.914,
+          "travel_min": 1.83,
+          "arrive_min": 73.5,
+          "done_min": 74.0,
+          "actions": {
+            "drop": 1
+          },
+          "load_after": 11
+        },
+        {
+          "from": "s004",
+          "to": "depot",
+          "km": 5.718,
+          "travel_min": 11.44,
+          "arrive_min": 85.43,
+          "done_min": 90.93,
+          "actions": {
+            "unload": 11
+          },
+          "load_after": 0
+        },
+        {
+          "from": "depot",
+          "to": "s009",
+          "km": 6.309,
+          "travel_min": 12.62,
+          "arrive_min": 103.55,
+          "done_min": 107.05,
+          "actions": {
+            "pickup": 4,
+            "collect": 3
+          },
+          "load_after": 7
+        },
+        {
+          "from": "s009",
+          "to": "s021",
+          "km": 2.164,
+          "travel_min": 4.33,
+          "arrive_min": 111.38,
+          "done_min": 113.88,
+          "actions": {
+            "collect": 5
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s021",
+          "to": "s004",
+          "km": 6.539,
+          "travel_min": 13.08,
+          "arrive_min": 126.96,
+          "done_min": 129.96,
+          "actions": {
+            "drop": 4,
+            "collect": 2
+          },
+          "load_after": 10
+        },
+        {
+          "from": "s004",
+          "to": "depot",
+          "km": 5.718,
+          "travel_min": 11.44,
+          "arrive_min": 141.39,
+          "done_min": 146.39,
+          "actions": {
+            "unload": 10
+          },
+          "load_after": 0
+        }
+      ],
+      "finish_min": 146.39
+    },
+    {
+      "truck_id": "v2",
+      "legs": [
+        {
+          "from": "depot",
+          "to": "s013",
+          "km": 0.592,
+          "travel_min": 1.18,
+          "arrive_min": 1.18,
+          "done_min": 2.68,
+          "actions": {
+            "collect": 3
+          },
+          "load_after": 3
+        },
+        {
+          "from": "s013",
+          "to": "depot",
+          "km": 0.592,
+          "travel_min": 1.18,
+          "arrive_min": 3.87,
+          "done_min": 5.37,
+          "actions": {
+            "unload": 3
+          },
+          "load_after": 0
+        },
+        {
+          "from": "depot",
+          "to": "s006",
+          "km": 2.276,
+          "travel_min": 4.55,
+          "arrive_min": 9.92,
+          "done_min": 12.92,
+          "actions": {
+            "collect": 6
+          },
+          "load_after": 6
+        },
+        {
+          "from": "s006",
+          "to": "s017",
+          "km": 1.511,
+          "travel_min": 3.02,
+          "arrive_min": 15.94,
+          "done_min": 18.44,
+          "actions": {
+            "collect": 5
+          },
+          "load_after": 11
+        },
+        {
+          "from": "s017",
+          "to": "depot",
+          "km": 0.979,
+          "travel_min": 1.96,
+          "arrive_min": 20.4,
+          "done_min": 25.9,
+          "actions": {
+            "unload": 11
+          },
+          "load_after": 0
+        },
+        {
+          "from": "depot",
+          "to": "s014",
+          "km": 4.162,
+          "travel_min": 8.32,
+          "arrive_min": 34.22,
+          "done_min": 37.22,
+          "actions": {
+            "pickup": 2,
+            "collect": 4
+          },
+          "load_after": 6
+        },
+        {
+          "from": "s014",
+          "to": "s015",
+          "km": 1.756,
+          "travel_min": 3.51,
+          "arrive_min": 40.74,
+          "done_min": 43.74,
+          "actions": {
+            "collect": 6
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s015",
+          "to": "s011",
+          "km": 1.649,
+          "travel_min": 3.3,
+          "arrive_min": 47.04,
+          "done_min": 49.04,
+          "actions": {
+            "drop": 2,
+            "collect": 2
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s011",
+          "to": "depot",
+          "km": 6.129,
+          "travel_min": 12.26,
+          "arrive_min": 61.29,
+          "done_min": 67.29,
+          "actions": {
+            "unload": 12
+          },
+          "load_after": 0
+        },
+        {
+          "from": "depot",
+          "to": "s018",
+          "km": 6.07,
+          "travel_min": 12.14,
+          "arrive_min": 79.43,
+          "done_min": 82.43,
+          "actions": {
+            "collect": 6
+          },
+          "load_after": 6
+        },
+        {
+          "from": "s018",
+          "to": "s022",
+          "km": 5.658,
+          "travel_min": 11.32,
+          "arrive_min": 93.75,
+          "done_min": 95.25,
+          "actions": {
+            "collect": 3
+          },
+          "load_after": 9
+        },
+        {
+          "from": "s022",
+          "to": "s016",
+          "km": 0.859,
+          "travel_min": 1.72,
+          "arrive_min": 96.97,
+          "done_min": 98.47,
+          "actions": {
+            "collect": 3
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s016",
+          "to": "depot",
+          "km": 2.014,
+          "travel_min": 4.03,
+          "arrive_min": 102.49,
+          "done_min": 108.49,
+          "actions": {
+            "unload": 12
+          },
+          "load_after": 0
+        },
+        {
+          "from": "depot",
+          "to": "s002",
+          "km": 2.168,
+          "travel_min": 4.34,
+          "arrive_min": 112.83,
+          "done_min": 114.33,
+          "actions": {
+            "collect": 3
+          },
+          "load_after": 3
+        },
+        {
+          "from": "s002",
+          "to": "s020",
+          "km": 2.947,
+          "travel_min": 5.89,
+          "arrive_min": 120.22,
+          "done_min": 123.22,
+          "actions": {
+            "collect": 6
+          },
+          "load_after": 9
+        },
+        {
+          "from": "s020",
+          "to": "s023",
+          "km": 4.649,
+          "travel_min": 9.3,
+          "arrive_min": 132.52,
+          "done_min": 134.02,
+          "actions": {
+            "collect": 3
+          },
+          "load_after": 12
+        },
+        {
+          "from": "s023",
+          "to": "depot",
+          "km": 3.868,
+          "travel_min": 7.74,
+          "arrive_min": 141.76,
+          "done_min": 147.76,
+          "actions": {
+            "unload": 12
+          },
+          "load_after": 0
+        }
+      ],
+      "finish_min": 147.76
+    }
+  ]
+}

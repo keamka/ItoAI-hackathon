@@ -3,7 +3,7 @@
 Node 0 is the depot, nodes 1..n are stations (in case order).
 Travel data comes from two matrices: ``km`` (distance budget, score) and
 ``tmin`` (travel minutes). In benchmark mode both are Euclidean, exactly like
-``benchmarks/benchmark.py``. In city-graph mode they come from Dijkstra/A* on a
+``benchmarks/benchmark.py``. In city-graph mode they come from A* on a
 road graph with traffic (see ``graph.py``).
 
 The search space is a permutation of *tokens*:
@@ -20,6 +20,12 @@ transfers can be split between trips and vans.
 import math
 
 P, D, C, DEPOT, SEP = 0, 1, 2, 3, 4
+
+# Objective = benchmark score + MAKESPAN_WEIGHT * makespan (final metric 1).
+# 0.3 * 180 min = 54 < 100 (one unmet scooter): serving demand always comes
+# first, then makespan and distance (final metric 2, already in the score)
+# are traded at 1 min of makespan ~ 0.3 km.
+DEFAULT_MAKESPAN_WEIGHT = 0.3
 TYPE_NAMES = ("P", "D", "C", "DEPOT", "SEP")
 
 
@@ -28,7 +34,7 @@ def euclid(a, b):
 
 
 class Problem:
-    def __init__(self, case, km=None, tmin=None, makespan_weight=0.01,
+    def __init__(self, case, km=None, tmin=None, makespan_weight=DEFAULT_MAKESPAN_WEIGHT,
                  extra_depot_tokens=None):
         self.case = case
         self.depot = case["depot"]

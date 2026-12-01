@@ -22,14 +22,15 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 import benchmark as B  # noqa: E402
 
 from solver.algorithms import ALGORITHMS, DESCRIPTIONS, solve  # noqa: E402
+from solver.model import DEFAULT_MAKESPAN_WEIGHT, Problem  # noqa: E402
 
-FIELDS = ["case_id", "difficulty", "period", "method", "seed", "status", "unmet_target",
+FIELDS = ["case_id", "difficulty", "period", "method", "seed", "status", "resolved", "unmet_target",
           "uncollected", "target_coverage", "collection_coverage", "distance_km",
           "vehicle_minutes", "makespan_min", "score", "lower_bound_unmet", "runtime_ms", "error"]
 
 
 def run_one(job):
-    path, algo, seed, scale, sol_dir = job
+    path, algo, seed, scale, sol_dir, mw = job
     case = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     row = {"case_id": case["id"], "difficulty": case["difficulty"], "period": case["period"],
            "method": algo, "seed": seed}
@@ -40,11 +41,14 @@ def run_one(job):
         elif algo == "no_op":
             sol, info = {"routes": []}, {}
         else:
-            sol, info = solve(case, algo, seed=seed, time_scale=scale)
+            sol, info = solve(case, algo, seed=seed, time_scale=scale, makespan_weight=mw)
         m = B.evaluate(case, sol)  # raises on any infeasibility
         row.update({k: v for k, v in m.items() if k != "routes"})
         row["makespan_min"] = max((r["minutes"] for r in m["routes"]), default=0.0)
-        row["lower_bound_unmet"] = info.get("lower_bound_unmet", "")
+        lb = Problem(case).lower_bound_unmet()
+        row["lower_bound_unmet"] = lb
+        # "all imbalances resolved" as far as the global supply allows
+        row["resolved"] = int(m["unmet_target"] == lb and m["uncollected"] == 0)
         row["status"] = "ok"
         if sol_dir:
             out = Path(sol_dir) / f"{case['id']}.{algo}.s{seed}.json"
@@ -63,9 +67,9 @@ def summarize(rows, algos):
         groups[("all", r["method"])].append(r)
     base = {(r["case_id"], r["seed"]): float(r["score"]) for r in ok if r["method"] == "baseline_greedy"}
     base_any = {r["case_id"]: float(r["score"]) for r in ok if r["method"] == "baseline_greedy"}
-    lines = ["| level | method | cases | mean score | unmet | uncollected | km | makespan, min | "
-             "target cov. | better / equal / worse vs baseline | runtime, s |",
-             "|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|"]
+    lines = ["| level | method | cases | resolved | metric 1: makespan, min | metric 2: total km | "
+             "unmet | uncollected | target cov. | score | better / equal / worse vs baseline | runtime, s |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|"]
     for level in ("easy", "medium", "hard", "edge", "all"):
         for algo in algos:
             g = groups.get((level, algo))
@@ -79,9 +83,10 @@ def summarize(rows, algos):
                     continue
                 s = float(r["score"])
                 cmp_[0 if s < b - 1e-6 else 1 if abs(s - b) <= 1e-6 else 2] += 1
-            lines.append(f"| {level} | {algo} | {len(g)} | {mean('score'):.1f} | {mean('unmet_target'):.2f} | "
-                         f"{mean('uncollected'):.2f} | {mean('distance_km'):.1f} | {mean('makespan_min'):.1f} | "
-                         f"{mean('target_coverage'):.3f} | {cmp_[0]} / {cmp_[1]} / {cmp_[2]} | "
+            resolved = sum(int(r["resolved"]) for r in g)
+            lines.append(f"| {level} | {algo} | {len(g)} | {resolved} | {mean('makespan_min'):.1f} | "
+                         f"{mean('distance_km'):.1f} | {mean('unmet_target'):.2f} | {mean('uncollected'):.2f} | "
+                         f"{mean('target_coverage'):.3f} | {mean('score'):.1f} | {cmp_[0]} / {cmp_[1]} / {cmp_[2]} | "
                          f"{mean('runtime_ms') / 1000:.2f} |")
     return "\n".join(lines)
 
@@ -94,6 +99,8 @@ def main():
     ap.add_argument("--seeds", nargs="+", type=int, default=[1])
     ap.add_argument("--step", type=int, default=1, help="use every N-th case")
     ap.add_argument("--time-scale", type=float, default=1.0, help="multiply search budgets")
+    ap.add_argument("--makespan-weight", type=float, default=DEFAULT_MAKESPAN_WEIGHT,
+                    help="objective = benchmark score + w * makespan")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--output", type=Path, default=ROOT / "results" / "all_algorithms.csv")
     ap.add_argument("--solutions", type=Path, help="directory for solution JSON files")
@@ -101,7 +108,7 @@ def main():
     paths = sorted(a.cases.glob("*.json"))[::a.step]
     if a.solutions:
         a.solutions.mkdir(parents=True, exist_ok=True)
-    jobs = [(str(p), algo, seed, a.time_scale, a.solutions)
+    jobs = [(str(p), algo, seed, a.time_scale, a.solutions, a.makespan_weight)
             for p in paths for algo in a.algos
             for seed in (a.seeds if algo not in ("baseline_greedy", "no_op", "greedy") else a.seeds[:1])]
     # longest jobs first for better load balancing
@@ -125,8 +132,13 @@ def main():
     md = a.output.with_suffix(".md")
     desc = "\n".join(f"- `{k}` - {v}" for k, v in DESCRIPTIONS.items() if k in a.algos)
     md.write_text(f"# Benchmark results\n\n{len(paths)} cases, seeds {a.seeds}, time scale {a.time_scale}, "
-                  f"{len(errors)} errors. Lower score is better.\n\n{desc}\n- `baseline_greedy` - "
-                  f"greedy from benchmarks/benchmark.py\n\n{table}\n", encoding="utf-8")
+                  f"makespan weight {a.makespan_weight}, {len(errors)} errors.\n\n"
+                  f"Final metrics of the brief: **metric 1** = makespan (time of the longest van), "
+                  f"**metric 2** = total distance of all vans; both are means over cases, lower is better. "
+                  f"`resolved` = cases where all imbalances are resolved (unmet = global-supply lower bound, "
+                  f"nothing left to collect). `score` = benchmark score 100*unmet + 50*uncollected + km.\n\n"
+                  f"{desc}\n- `baseline_greedy` - greedy from benchmarks/benchmark.py\n\n{table}\n",
+                  encoding="utf-8")
     print(table)
     print(f"{len(rows)} runs, {len(errors)} errors, {time.perf_counter() - t:.0f}s -> {a.output}, {md}")
     for r in errors[:10]:

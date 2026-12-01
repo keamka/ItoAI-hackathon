@@ -17,28 +17,27 @@
         },
         {
           "station_id": "s008",
-          "drop": 11,
-          "collect": 2
+          "drop": 11
         },
         {
           "station_id": "s021",
           "pickup": 4
         },
         {
-          "station_id": "s001",
-          "pickup": 5
-        },
-        {
-          "station_id": "s012",
-          "drop": 10
-        },
-        {
           "station_id": "s010",
           "pickup": 7
         },
         {
+          "station_id": "s012",
+          "drop": 12
+        },
+        {
+          "station_id": "s001",
+          "pickup": 5
+        },
+        {
           "station_id": "s022",
-          "pickup": 3
+          "pickup": 5
         },
         {
           "station_id": "s016",
@@ -54,24 +53,18 @@
         },
         {
           "station_id": "s019",
-          "pickup": 6
-        },
-        {
-          "station_id": "s019",
-          "collect": 4
+          "pickup": 6,
+          "collect": 5
         },
         {
           "station_id": "s007",
           "drop": 3,
-          "collect": 3
+          "collect": 4
         },
         {
           "station_id": "s000",
           "drop": 3,
-          "collect": 3
-        },
-        {
-          "station_id": "depot"
+          "collect": 1
         }
       ]
     },
@@ -84,24 +77,16 @@
         },
         {
           "station_id": "s014",
-          "pickup": 3
+          "pickup": 1,
+          "collect": 3
         },
         {
           "station_id": "s000",
           "drop": 9,
-          "collect": 1
+          "collect": 3
         },
         {
-          "station_id": "s022",
-          "pickup": 2
-        },
-        {
-          "station_id": "s004",
-          "drop": 4
-        },
-        {
-          "station_id": "s004",
-          "collect": 2
+          "station_id": "depot"
         },
         {
           "station_id": "s003",
@@ -110,8 +95,16 @@
         },
         {
           "station_id": "s012",
-          "drop": 2,
           "collect": 5
+        },
+        {
+          "station_id": "s005",
+          "drop": 1,
+          "collect": 2
+        },
+        {
+          "station_id": "s004",
+          "drop": 1
         },
         {
           "station_id": "depot"
@@ -127,12 +120,8 @@
         },
         {
           "station_id": "s004",
-          "drop": 2
-        },
-        {
-          "station_id": "s005",
-          "drop": 1,
-          "collect": 3
+          "drop": 4,
+          "collect": 2
         }
       ]
     },
@@ -140,57 +129,46 @@
       "truck_id": "v2",
       "stops": [
         {
-          "station_id": "s017",
-          "collect": 5
+          "station_id": "s013",
+          "collect": 3
+        },
+        {
+          "station_id": "depot"
         },
         {
           "station_id": "s006",
           "collect": 6
         },
         {
-          "station_id": "depot"
+          "station_id": "s017",
+          "collect": 5
         },
         {
-          "station_id": "s007",
-          "collect": 2
+          "station_id": "depot"
         },
         {
           "station_id": "s014",
-          "collect": 7
-        },
-        {
-          "station_id": "depot"
+          "pickup": 2,
+          "collect": 4
         },
         {
           "station_id": "s015",
-          "pickup": 1,
           "collect": 6
-        },
-        {
-          "station_id": "s018",
-          "collect": 5
         },
         {
           "station_id": "s011",
-          "drop": 1,
-          "collect": 1
+          "drop": 2,
+          "collect": 2
         },
         {
           "station_id": "depot"
         },
         {
-          "station_id": "s020",
+          "station_id": "s018",
           "collect": 6
         },
         {
-          "station_id": "s023",
-          "collect": 5
-        },
-        {
-          "station_id": "depot"
-        },
-        {
-          "station_id": "s013",
+          "station_id": "s022",
           "collect": 3
         },
         {
@@ -198,11 +176,19 @@
           "collect": 3
         },
         {
-          "station_id": "s022",
+          "station_id": "depot"
+        },
+        {
+          "station_id": "s002",
           "collect": 3
         },
         {
-          "station_id": "depot"
+          "station_id": "s020",
+          "collect": 6
+        },
+        {
+          "station_id": "s023",
+          "collect": 3
         }
       ]
     }
