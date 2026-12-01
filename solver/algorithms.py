@@ -1,0 +1,71 @@
+"""Algorithm registry and a single ``solve`` entry point."""
+
+import random
+import time
+
+from .construct import greedy_solve
+from .decoder import decode
+from .local_search import hill_climbing, simulated_annealing, tabu_search
+from .model import Problem
+from .population import ant_colony, genetic_algorithm, particle_swarm
+
+
+def _greedy(prob, perm, rng, time_limit, **_):
+    return perm, {}
+
+
+ALGORITHMS = {
+    "greedy": _greedy,
+    "hc": hill_climbing,
+    "sa": simulated_annealing,
+    "tabu": tabu_search,
+    "ga": genetic_algorithm,
+    "aco": ant_colony,
+    "pso": particle_swarm,
+}
+
+DESCRIPTIONS = {
+    "greedy": "Greedy construction: next stop with max value per minute/km (rule portfolio)",
+    "hc": "Stochastic hill climbing (greedy start)",
+    "sa": "Simulated annealing (greedy start)",
+    "tabu": "Tabu search (greedy start)",
+    "ga": "Genetic algorithm, PMX + tournament",
+    "aco": "Ant colony optimization",
+    "pso": "Particle swarm optimization, random keys",
+}
+
+
+def default_time_limit(prob):
+    """Search budget per case, seconds (scaled by --time-scale)."""
+    n = prob.n - 1
+    if n <= 8:
+        return 0.3
+    if n <= 24:
+        return 1.0
+    return 2.0
+
+
+def solve_problem(prob, algo="sa", seed=0, time_limit=None, time_scale=1.0, start=None):
+    """Run ``algo`` on a Problem. Returns (Decoded, perm, info)."""
+    rng = random.Random(seed)
+    t0 = time.perf_counter()
+    if time_limit is None:
+        time_limit = default_time_limit(prob)
+    time_limit *= time_scale
+    perm = start if start is not None else greedy_solve(prob)
+    if prob.n_vans and prob.work_tokens and algo != "greedy":
+        perm, info = ALGORITHMS[algo](prob, perm, rng, time_limit)
+    else:
+        info = {}
+    res = decode(prob, perm, build=True)
+    info.update(algorithm=algo, seed=seed, time_limit_s=time_limit,
+                runtime_s=time.perf_counter() - t0, score=res.score,
+                makespan_min=res.makespan, lower_bound_unmet=prob.lower_bound_unmet())
+    return res, perm, info
+
+
+def solve(case, algo="sa", seed=0, time_limit=None, time_scale=1.0):
+    """Solve a benchmark case (Euclidean model). Returns (solution, info)."""
+    prob = Problem(case)
+    res, _, info = solve_problem(prob, algo, seed, time_limit, time_scale)
+    return res.as_solution(prob), info
