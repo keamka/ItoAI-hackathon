@@ -42,6 +42,7 @@ benchmarks_v2/
   results/ours/                 main explicit-path solutions, metrics, report
   results/stops_only/           auxiliary auto-path table
   scooter_solver.py             the solver + parallel batch runner
+  tune_solver.py                Bayesian hyperparameter search
 ```
 
 ## Install
@@ -83,6 +84,32 @@ Outputs:
 | `results/ours/summary.json` | aggregate metrics by difficulty |
 | `results/ours/report.md` | human-readable report |
 | `results/ours/route_sheets/<case_id>.json` | evaluated route sheets |
+
+## Tune the genetic search
+
+```bash
+cd benchmarks_v2
+python3 tune_solver.py --trials 10 --case-budget 8 --cases-per-group 1 --workers 10
+```
+
+The tuner searches 81 possible combinations of population size, iterations
+without improvement, crossover probability, and restart count. It measures
+the default and three spread-out configurations first. Then a Gaussian process
+uses the measured results to pick each next configuration by expected
+improvement, rather than evaluating the entire space. All settings share
+the same nominal search budget per case and chunking. The tuning and
+holdout samples are disjoint and stratified by difficulty and time of day
+(12 cases each at the default sample size, excluding the control cases).
+Each plan is scored using the official evaluator with explicit `edge_ids`:
+completeness first, then mean distance, then mean makespan. The tuning winner
+replaces the recommended defaults only if it is complete and also improves on
+them on the holdout.
+
+The report `results/tuning_bayesian.json` includes the order of tested settings,
+per-case scores and a command that
+writes a separate batch to `results/tuned/`. Tuning does not change the default
+settings or overwrite benchmark plans. For settings at the main run's budget,
+repeat tuning with `--case-budget 32`.
 
 ## Build the explicit greedy baseline
 

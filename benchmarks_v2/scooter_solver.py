@@ -31,6 +31,7 @@ import argparse
 import csv
 import multiprocessing as mp
 import os
+import shlex
 import statistics as st
 import sys
 import time
@@ -38,15 +39,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark import evaluate, greedy, read_json, write_json  # noqa: E402
-from genetic_solver import solve_case as genetic_solve  # noqa: E402
+from genetic_solver import (  # noqa: E402
+    DEFAULT_PARAMETERS, DEFAULT_RESTARTS, DEFAULT_TIME_LIMIT, SearchParameters,
+    solve_case as genetic_solve,
+)
 from path_planner import attach_explicit_paths  # noqa: E402
 
 PATH_MODES = ("explicit", "auto")
 
 
-def solve_case(case, time_limit=4.0, restarts=8, paths="explicit"):
+def solve_case(case, time_limit=DEFAULT_TIME_LIMIT, restarts=DEFAULT_RESTARTS,
+               paths="explicit", *, parameters=DEFAULT_PARAMETERS):
     """Solve one case with the hybrid genetic search."""
-    solution = genetic_solve(case, time_limit=time_limit, restarts=restarts)
+    solution = genetic_solve(
+        case, time_limit=time_limit, restarts=restarts, parameters=parameters
+    )
     if solution is None:
         return None
     if paths == "explicit":
@@ -68,7 +75,8 @@ def _graph_for(case):
     return graph
 
 
-def solve_with_fallback(case, time_limit, restarts=8, paths="explicit"):
+def solve_with_fallback(case, time_limit, restarts=DEFAULT_RESTARTS,
+                        paths="explicit", *, parameters=DEFAULT_PARAMETERS):
     """Run the genetic search, keep the better plan if greedy wins.
 
     Distance is the primary metric.  If the heuristic happens to be worse than
@@ -80,7 +88,8 @@ def solve_with_fallback(case, time_limit, restarts=8, paths="explicit"):
     in explicit mode.
     """
     solution = solve_case(
-        case, time_limit=time_limit, restarts=restarts, paths=paths
+        case, time_limit=time_limit, restarts=restarts, paths=paths,
+        parameters=parameters,
     )
     result = None
     if solution is not None:
@@ -114,11 +123,11 @@ def solve_with_fallback(case, time_limit, restarts=8, paths="explicit"):
 
 
 def worker(task):
-    case_path, output_dir, sheet_dir, time_limit, restarts, paths = task
+    case_path, output_dir, sheet_dir, time_limit, restarts, paths, parameters = task
     started = time.perf_counter()
     case = read_json(case_path)
     solution, result, method = solve_with_fallback(
-        case, time_limit, restarts=restarts, paths=paths
+        case, time_limit, restarts=restarts, paths=paths, parameters=parameters
     )
     runtime_ms = (time.perf_counter() - started) * 1000
 
@@ -213,7 +222,7 @@ def summarise(rows, baseline):
     return summary
 
 
-def write_report(path, summary, rows, baseline, paths="explicit"):
+def write_report(path, summary, rows, baseline, paths="explicit", *, run_command=None):
     greedy_complete = sum(
         1
         for row in rows
@@ -311,6 +320,9 @@ def write_report(path, summary, rows, baseline, paths="explicit"):
             "`results/ours/` is the main table. It supplies explicit `edge_ids` "
             "on every leg and is compared with `results/baseline_explicit.csv`."
         )
+
+    if run_command is not None:
+        reproduce_lines = [run_command, *reproduce_lines[2:]]
 
     lines = [
         title,
@@ -427,14 +439,20 @@ def main():
     parser.add_argument(
         "--time-limit",
         type=float,
-        default=4.0,
+        default=DEFAULT_TIME_LIMIT,
         help="search seconds per restart; chunking may be retried if no plan is found",
     )
     parser.add_argument(
         "--restarts",
         type=int,
-        default=8,
+        default=DEFAULT_RESTARTS,
         help="independent genetic search restarts per chunking",
+    )
+    parser.add_argument("--population-size", type=int, default=DEFAULT_PARAMETERS.population_size)
+    parser.add_argument("--max-stale", type=int, default=DEFAULT_PARAMETERS.max_stale)
+    parser.add_argument(
+        "--copy-parent-prob", type=float, default=DEFAULT_PARAMETERS.copy_parent_prob,
+        help="probability of copying one parent before mutation instead of crossing two",
     )
     parser.add_argument("--workers", type=int, default=max(1, os.cpu_count() - 1))
     parser.add_argument("--limit", type=int, default=None, help="only first N cases")
@@ -446,6 +464,10 @@ def main():
         help="explicit edge_ids for the main table, or auto for the stops-only table",
     )
     args = parser.parse_args()
+    try:
+        parameters = SearchParameters(args.population_size, args.max_stale, args.copy_parent_prob)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     case_paths = sorted(args.cases.glob("*.json"))
     if args.limit:
@@ -460,7 +482,7 @@ def main():
         sheet_dir.mkdir(parents=True, exist_ok=True)
 
     tasks = [(str(path), str(output_dir), str(sheet_dir) if sheet_dir else None,
-              args.time_limit, args.restarts, args.paths) for path in case_paths]
+              args.time_limit, args.restarts, args.paths, parameters) for path in case_paths]
 
     started = time.time()
     rows = []
@@ -504,7 +526,11 @@ def main():
     baseline = load_baseline(baseline_path)
     summary = summarise(rows, baseline)
     write_json(output_dir / "summary.json", summary)
-    write_report(output_dir / "report.md", summary, rows, baseline, paths=args.paths)
+    run_command = ["python3", "scooter_solver.py", *sys.argv[1:]]
+    write_report(
+        output_dir / "report.md", summary, rows, baseline, paths=args.paths,
+        run_command=shlex.join(run_command),
+    )
 
     o = summary["overall"]
     print(

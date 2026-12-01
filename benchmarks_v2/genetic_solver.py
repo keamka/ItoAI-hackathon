@@ -35,17 +35,34 @@ from __future__ import annotations
 import random
 import time
 import zlib
+from dataclasses import dataclass
 
 CAP = 10
 EPS = 1e-9
 INF = float("inf")
 
-POP_SIZE = 16
-MAX_STALE = 300
 TOURNAMENT = 3
-COPY_PARENT_PROB = 0.5
 CROWDING_TOLERANCE = 1.0
 RESTART_PERIOD = 0
+
+
+@dataclass(frozen=True)
+class SearchParameters:
+    population_size: int = 16
+    max_stale: int = 300
+    copy_parent_prob: float = 0.5
+
+    def __post_init__(self):
+        if self.population_size < 1 or self.max_stale < 1:
+            raise ValueError("population size and max stale must be positive")
+        if not 0 <= self.copy_parent_prob <= 1:
+            raise ValueError("copy parent probability must be between 0 and 1")
+
+
+DEFAULT_PARAMETERS = SearchParameters()
+DEFAULT_RESTARTS = 8
+DEFAULT_TIME_LIMIT = 4.0
+MIN_TIME_LIMIT = 0.02
 
 
 # --------------------------------------------------------------------------- #
@@ -809,12 +826,12 @@ def _seed_for(case_id):
     return zlib.crc32(case_id.encode("utf-8"))
 
 
-def _search(problem, deadline, rng):
+def _search(problem, deadline, rng, parameters):
     """One evolutionary run until *deadline*; return the best Individual."""
     population = []
     best = None
     failed_attempts = 0
-    while len(population) < POP_SIZE and time.perf_counter() < deadline:
+    while len(population) < parameters.population_size and time.perf_counter() < deadline:
         routes = build_routes(problem, rng)
         if routes is None:
             failed_attempts += 1
@@ -836,10 +853,10 @@ def _search(problem, deadline, rng):
         return None
 
     stale = 0
-    while time.perf_counter() < deadline and stale < MAX_STALE:
+    while time.perf_counter() < deadline and stale < parameters.max_stale:
         first = _tournament(population, rng)
         second = _tournament(population, rng)
-        if rng.random() < COPY_PARENT_PROB:
+        if rng.random() < parameters.copy_parent_prob:
             child_routes = [route[:] for route in first.routes]
         else:
             child_routes = crossover(problem, first, second, rng)
@@ -885,7 +902,8 @@ def _search(problem, deadline, rng):
     return best
 
 
-def solve(problem, time_limit=4.0, seed=0, restarts=8):
+def solve(problem, time_limit=DEFAULT_TIME_LIMIT, seed=0, restarts=DEFAULT_RESTARTS,
+          *, parameters=DEFAULT_PARAMETERS):
     """Run several independent evolutionary runs and keep the best routes.
 
     ``time_limit`` is the budget for a single run, so the worst case cost is
@@ -898,7 +916,7 @@ def solve(problem, time_limit=4.0, seed=0, restarts=8):
     if problem.v == 0:
         return None
     restarts = max(1, int(restarts))
-    budget = max(0.02, time_limit) * restarts
+    budget = max(MIN_TIME_LIMIT, time_limit) * restarts
     deadline = time.perf_counter() + budget
     best = None
     for attempt in range(restarts):
@@ -907,7 +925,7 @@ def solve(problem, time_limit=4.0, seed=0, restarts=8):
             break
         slice_deadline = now + (deadline - now) / (restarts - attempt)
         rng = random.Random(seed + attempt * 7919)
-        individual = _search(problem, slice_deadline, rng)
+        individual = _search(problem, slice_deadline, rng, parameters)
         if individual is None:
             continue
         if best is None or individual.cost < best.cost - EPS:
@@ -938,7 +956,8 @@ def routes_to_solution(problem, routes):
     return {"routes": output}
 
 
-def solve_case(case, time_limit=4.0, seed=None, restarts=8):
+def solve_case(case, time_limit=DEFAULT_TIME_LIMIT, seed=None, restarts=DEFAULT_RESTARTS,
+               *, parameters=DEFAULT_PARAMETERS):
     """Build the model, run the multi-start search and return a stops solution."""
     problem = Problem(case)
     if problem.n == 0:
@@ -946,13 +965,17 @@ def solve_case(case, time_limit=4.0, seed=None, restarts=8):
     if seed is None:
         seed = _seed_for(case["id"])
     routes = solve(
-        problem, time_limit=time_limit, seed=seed, restarts=restarts
+        problem, time_limit=time_limit, seed=seed, restarts=restarts,
+        parameters=parameters,
     )
     if routes is None and problem.v:
         # A balanced set of indivisible chunks need not admit a capacity-feasible
         # ordering. Retry with smaller chunks before giving up on the GA.
         problem = Problem(case, chunk_limit=CAP // 2)
-        routes = solve(problem, time_limit=time_limit, seed=seed, restarts=restarts)
+        routes = solve(
+            problem, time_limit=time_limit, seed=seed, restarts=restarts,
+            parameters=parameters,
+        )
     if routes is None:
         return None
     return routes_to_solution(problem, routes)
