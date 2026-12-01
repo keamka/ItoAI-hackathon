@@ -16,13 +16,29 @@
 Нужен Python 3. Включены готовые входы, контрольные ответы, результаты и исходники. Команды ниже выполняются из папки, куда распаковали архив.
 
 ```bash
-python3 benchmarks/benchmark.py evaluate benchmarks/cases/edge_closure_detour.json benchmarks/results/example_solution.json
-python3 benchmarks/benchmark.py solve benchmarks/cases/easy_morning_s11.json --output /tmp/scooter-solution.json
-python3 benchmarks/benchmark.py run --solutions benchmarks/results/solutions
-python3 -m unittest discover -s benchmarks -p 'test_*.py' -v
+python3 benchmarks_v2/benchmark.py evaluate benchmarks_v2/cases/edge_closure_detour.json benchmarks_v2/results/example_solution.json
+python3 benchmarks_v2/benchmark.py solve benchmarks_v2/cases/easy_morning_s11.json --output /tmp/scooter-solution.json
+python3 benchmarks_v2/benchmark.py run --solutions benchmarks_v2/results/solutions
+python3 -m unittest discover -s benchmarks_v2 -p 'test_*.py' -v
 ```
 
 `benchmark.py run` записывает `results/baseline.csv` с двумя методами для каждого сценария. `no_op` ничего не перевозит. `greedy` строит допустимый план простым жадным методом и использует поиск по графу. Это ориентиры для сравнения, глобальный оптимум не рассчитывается. `generate.py` воспроизводит набор. Для своего набора используйте `generate.py --count 250 --output /tmp/scooter-cases` или `--seeds 101 202 303`. Манифест содержит SHA-256 каждого входа.
+
+## Пакетный запуск генетического решателя
+
+Из каталога `benchmarks_v2/`:
+
+```bash
+python3 scooter_solver.py --cases cases --output results/ours \
+  --time-limit 4 --restarts 8 --workers 10 --paths explicit --route-sheets
+```
+
+Для отдельной таблицы без `edge_ids` используйте `--paths auto --output
+results/stops_only`. В основной таблице каждая остановка должна содержать
+`edge_ids`, в том числе `[]`, когда фургон уже находится в нужном узле.
+Сначала проверяется полнота решения, затем сравнивается пробег, а при равном
+пробеге — время завершения последнего фургона. Решатель написан на Python
+без сторонних библиотек.
 
 ## Вход команды
 

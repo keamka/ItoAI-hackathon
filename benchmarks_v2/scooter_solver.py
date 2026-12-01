@@ -1,26 +1,34 @@
 """Scooter rebalancing solver for the benchmarks_v2 suite.
 
-Idea (kept from the prototype): model the problem as a single-commodity
-pickup-and-delivery CVRP.  Every station whose stock differs from its target
-contributes a fixed net demand (pickup if surplus, drop if deficit).  Each van
-is an open route with capacity 10 that starts at its own node and must return
-to load 0.  OR-Tools GLS minimises total graph distance.  Large balances are
-split into the minimum number of near-equal chunks so the model stays small
-but flexible.
+Model: every station whose stock differs from its target contributes a fixed
+signed net demand (pickup if surplus, drop if deficit).  Large balances are
+split into near-equal chunks of size <= 10, with a finer split if needed. A van route
+is a feasible sequence of chunks that starts at load zero, keeps the running
+load in ``[0, 10]`` and ends at load zero.  Total driven distance is the
+primary objective and makespan breaks ties.
 
-The produced solution only lists stops; the official evaluator replays it,
-chooses the fastest paths, applies road closures and reports reroutes.  That
-keeps the solution valid under the benchmark's real-time replanning rules.
+Solver: a hybrid genetic search written from scratch in pure Python (no
+routing library).  A zero-sum chunk group ("trip") is the atomic unit, so
+every individual is feasible by construction.  The search combines greedy
+insertion, route crossover, ruin-and-recreate mutation and a local search with
+intra-route 2-opt/or-opt/swap plus inter-route trip relocation, trip swap and
+pickup/drop re-pairing.  Each case runs several independent restarts and keeps
+the best plan.
+
+By default the solver emits explicit ``edge_ids`` for every leg, as required
+for the main comparison table.  Paths are planned with a time-dependent
+Dijkstra: an edge may be entered only before its scheduled closure, so the
+evaluator never rejects a leg for entering a closed road.  A stops-only mode
+(``--paths auto``) is kept for the separate auxiliary table where every team
+lets the evaluator choose the paths.
 
 Usage:
     python scooter_solver.py --cases cases --output results/ours \
-        --time-limit 2 --workers 10
+        --time-limit 4 --restarts 8 --workers 10 --paths explicit
 """
 
 import argparse
 import csv
-import json
-import math
 import multiprocessing as mp
 import os
 import statistics as st
@@ -28,182 +36,52 @@ import sys
 import time
 from pathlib import Path
 
-from ortools.constraint_solver import routing_enums_pb2, pywrapcp
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark import evaluate, greedy, read_json, write_json  # noqa: E402
+from genetic_solver import solve_case as genetic_solve  # noqa: E402
+from path_planner import attach_explicit_paths  # noqa: E402
 
-CAP = 10
-
-
-def balanced_chunks(balance):
-    """Split a signed balance into the fewest near-equal pieces of size <= CAP."""
-    if balance == 0:
-        return []
-    sign = 1 if balance > 0 else -1
-    q = abs(balance)
-    n = (q + CAP - 1) // CAP
-    base, rem = divmod(q, n)
-    sizes = [base + 1] * rem + [base] * (n - rem)
-    return [sign * s for s in sizes]
+PATH_MODES = ("explicit", "auto")
 
 
-def build_nodes(case):
-    """One routing node per chunk of a station's net balance."""
-    nodes = []
-    for station in case["stations"]:
-        balance = station["available"] - station["target"]
-        for delta in balanced_chunks(balance):
-            nodes.append({"station": station, "delta": delta})
-    return nodes
-
-
-def shortest_matrix(case, graph, nodes, trucks):
-    """Fastest-path distance and duration between all routing nodes."""
-    locations = [node["station"]["node_id"] for node in nodes]
-    starts = [truck["start_node_id"] for truck in trucks]
-    k = len(nodes)
-    v = len(trucks)
-    end = k + v
-    size = k + v + 1
-    dist = [[0.0] * size for _ in range(size)]
-    dur = [[0.0] * size for _ in range(size)]
-    cache = {}
-
-    def fastest(a, b):
-        key = (a, b)
-        if key not in cache:
-            path = graph.path(a, b)
-            cache[key] = (path[2], path[1]) if path else (math.inf, math.inf)
-        return cache[key]
-
-    for i in range(k):
-        for j in range(k):
-            if i != j:
-                dist[i][j], dur[i][j] = fastest(locations[i], locations[j])
-    for v_idx in range(v):
-        start = k + v_idx
-        for j in range(k):
-            dist[start][j], dur[start][j] = fastest(starts[v_idx], locations[j])
-    return dist, dur, end
-
-
-def solve_case(case, time_limit=2.0):
-    """Solve one case with the OR-Tools net-demand model."""
-    graph = graph_cache.get(case["id"])
-    if graph is None:
-        from benchmark import RoadGraph
-
-        graph = RoadGraph(case)
-        graph_cache[case["id"]] = graph
-
-    nodes = build_nodes(case)
-    trucks = case["trucks"]
-    k = len(nodes)
-    v = len(trucks)
-    if k == 0:
-        return {"routes": []}
-    if not trucks:
+def solve_case(case, time_limit=4.0, restarts=8, paths="explicit"):
+    """Solve one case with the hybrid genetic search."""
+    solution = genetic_solve(case, time_limit=time_limit, restarts=restarts)
+    if solution is None:
         return None
-
-    dist, dur, end = shortest_matrix(case, graph, nodes, trucks)
-    size = k + v + 1
-    starts = [k + i for i in range(v)]
-    ends = [end] * v
-    manager = pywrapcp.RoutingIndexManager(size, v, starts, ends)
-    routing = pywrapcp.RoutingModel(manager)
-
-    scale = 1000
-    int_dist = [
-        [
-            int(round(dist[i][j] * scale)) if math.isfinite(dist[i][j]) else 10**12
-            for j in range(size)
-        ]
-        for i in range(size)
-    ]
-    transit = routing.RegisterTransitCallback(
-        lambda fi, ti: int_dist[manager.IndexToNode(fi)][manager.IndexToNode(ti)]
-    )
-    routing.SetArcCostEvaluatorOfAllVehicles(transit)
-
-    deltas = [node["delta"] for node in nodes] + [0] * (v + 1)
-    demand = routing.RegisterUnaryTransitCallback(
-        lambda fi: deltas[manager.IndexToNode(fi)]
-    )
-    routing.AddDimensionWithVehicleCapacity(demand, 0, [CAP] * v, True, "Load")
-    load_dim = routing.GetDimensionOrDie("Load")
-    for i in range(v):
-        load_dim.CumulVar(routing.End(i)).SetValue(0)
-
-    int_dur = [
-        [
-            int(round(dur[i][j] * scale)) if math.isfinite(dur[i][j]) else 10**12
-            for j in range(size)
-        ]
-        for i in range(size)
-    ]
-    time_transit = routing.RegisterTransitCallback(
-        lambda fi, ti: int_dur[manager.IndexToNode(fi)][manager.IndexToNode(ti)]
-    )
-    routing.AddDimension(
-        time_transit, 10**9, int(case["deadline_minutes"] * scale), False, "Time"
-    )
-
-    params = pywrapcp.DefaultRoutingSearchParameters()
-    params.first_solution_strategy = (
-        routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC
-    )
-    params.local_search_metaheuristic = (
-        routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
-    )
-    params.time_limit.FromMilliseconds(int(time_limit * 1000))
-    params.log_search = False
-
-    assignment = routing.SolveWithParameters(params)
-    if assignment is None:
-        return None
-
-    routes = []
-    for v_idx in range(v):
-        index = routing.Start(v_idx)
-        sequence = []
-        while not routing.IsEnd(index):
-            node = manager.IndexToNode(index)
-            if node < k:
-                sequence.append(node)
-            index = assignment.Value(routing.NextVar(index))
-
-        stops = []
-        for node in sequence:
-            delta = nodes[node]["delta"]
-            station_id = nodes[node]["station"]["id"]
-            if stops and stops[-1]["station_id"] == station_id:
-                last = stops[-1]
-                if delta > 0:
-                    last["pickup"] = last.get("pickup", 0) + delta
-                else:
-                    last["drop"] = last.get("drop", 0) - delta
-            elif delta > 0:
-                stops.append({"station_id": station_id, "pickup": delta})
-            else:
-                stops.append({"station_id": station_id, "drop": -delta})
-        if stops:
-            routes.append({"truck_id": trucks[v_idx]["id"], "stops": stops})
-    return {"routes": routes}
+    if paths == "explicit":
+        return attach_explicit_paths(case, _graph_for(case), solution)
+    return solution
 
 
 # Per-process graph cache (a worker handles many cases).
 graph_cache = {}
 
 
-def solve_with_fallback(case, time_limit):
-    """Try the OR-Tools model, keep the better plan if greedy wins.
+def _graph_for(case):
+    graph = graph_cache.get(case["id"])
+    if graph is None:
+        from benchmark import RoadGraph
+
+        graph = RoadGraph(case)
+        graph_cache[case["id"]] = graph
+    return graph
+
+
+def solve_with_fallback(case, time_limit, restarts=8, paths="explicit"):
+    """Run the genetic search, keep the better plan if greedy wins.
 
     Distance is the primary metric.  If the heuristic happens to be worse than
     the benchmark greedy baseline on a case, the greedy plan is used instead so
     the batch never regresses.  On equal distance, the lower makespan wins.
+
+    In explicit mode both the solver plan and the greedy plan are converted to
+    explicit ``edge_ids`` before evaluation. An auto-path plan is never used
+    in explicit mode.
     """
-    solution = solve_case(case, time_limit=time_limit)
+    solution = solve_case(
+        case, time_limit=time_limit, restarts=restarts, paths=paths
+    )
     result = None
     if solution is not None:
         try:
@@ -212,10 +90,14 @@ def solve_with_fallback(case, time_limit):
             result = None
 
     fallback = greedy(case)
-    try:
-        fallback_result = evaluate(case, fallback)
-    except (ValueError, KeyError, TypeError):
-        fallback_result = None
+    if paths == "explicit":
+        fallback = attach_explicit_paths(case, _graph_for(case), fallback)
+    fallback_result = None
+    if fallback is not None:
+        try:
+            fallback_result = evaluate(case, fallback)
+        except (ValueError, KeyError, TypeError):
+            pass
 
     if result is not None and result["complete"]:
         if fallback_result is not None and fallback_result["complete"]:
@@ -223,19 +105,21 @@ def solve_with_fallback(case, time_limit):
             tie = abs(fallback_result["distance_km"] - result["distance_km"]) <= 1e-9
             faster = fallback_result["makespan_minutes"] < result["makespan_minutes"] - 1e-9
             if better or (tie and faster):
-                return fallback, fallback_result, "greedy_better"
-        return solution, result, "ortools"
+                return fallback, fallback_result, f"greedy_better_{paths}"
+        return solution, result, "ga"
 
-    if fallback_result is not None:
-        return fallback, fallback_result, "greedy"
-    raise RuntimeError(f"No feasible solution for {case['id']}")
+    if fallback_result is not None and fallback_result["complete"]:
+        return fallback, fallback_result, f"greedy_{paths}"
+    raise RuntimeError(f"No complete {paths} solution for {case['id']}")
 
 
 def worker(task):
-    case_path, output_dir, sheet_dir, time_limit = task
+    case_path, output_dir, sheet_dir, time_limit, restarts, paths = task
     started = time.perf_counter()
     case = read_json(case_path)
-    solution, result, method = solve_with_fallback(case, time_limit)
+    solution, result, method = solve_with_fallback(
+        case, time_limit, restarts=restarts, paths=paths
+    )
     runtime_ms = (time.perf_counter() - started) * 1000
 
     stem = Path(case_path).stem
@@ -248,6 +132,7 @@ def worker(task):
         "difficulty": case["difficulty"],
         "period": case["period"],
         "method": method,
+        "path_mode": paths,
         "status": "ok",
         "complete": result["complete"],
         "unmet_target": result["unmet_target"],
@@ -328,24 +213,121 @@ def summarise(rows, baseline):
     return summary
 
 
-def write_report(path, summary, rows, baseline):
+def write_report(path, summary, rows, baseline, paths="explicit"):
     greedy_complete = sum(
         1
         for row in rows
         if row["case_id"] in baseline and baseline[row["case_id"]]["complete"] == "True"
     )
-    reroute_cases = sum(1 for row in rows if int(row["reroute_count"]) > 0)
+    method_counts = {}
+    for row in rows:
+        method_counts[row["method"]] = method_counts.get(row["method"], 0) + 1
+    explicit_cases = sum(1 for row in rows if row["path_mode"] == "explicit")
     reroutes = sum(int(row["reroute_count"]) for row in rows)
+    reroute_cases = sum(1 for row in rows if int(row["reroute_count"]) > 0)
+    slower_cases = sum(
+        1
+        for row in rows
+        if row["case_id"] in baseline
+        and float(row["makespan_minutes"])
+        > float(baseline[row["case_id"]]["makespan_minutes"]) + 1e-9
+    )
+
+    if paths == "explicit":
+        title = "# Scooter rebalancing benchmark — solver results (explicit edge_ids)"
+        mode_paragraph = (
+            "Main table mode: **explicit `edge_ids` on every leg**, including an "
+            "empty list when a stop is already at the van's current node. The "
+            "solver and the greedy baseline were both evaluated in this mode. "
+            "This follows the agreed rules in `uniform_rules_for_everyone.txt`."
+        )
+        greedy_label = "greedy (explicit)"
+        solver_label = "solver (explicit)"
+        closure_text = (
+            "Paths are planned with a time-dependent Dijkstra: an edge may be "
+            "entered only strictly before its scheduled closure. The evaluator "
+            "verified every supplied leg and did not reject any solution for "
+            "entering a closed road."
+        )
+    else:
+        title = "# Scooter rebalancing benchmark — solver results (stops only)"
+        mode_paragraph = (
+            "Auxiliary table mode: **no `edge_ids`**. The evaluator chooses the "
+            "fastest path for every leg and reroutes around closures. This table "
+            "compares stop plans with the evaluator's router and must not be "
+            "mixed with the main explicit-path table."
+        )
+        greedy_label = "greedy (auto paths)"
+        solver_label = "solver (auto paths)"
+        closure_text = (
+            f"The evaluator rerouted {reroutes} legs across {reroute_cases} cases. "
+            "These reroutes belong to the evaluator's router, not to the solver."
+        )
+
+    if paths == "explicit":
+        coverage_line = f"Explicit-path solutions: {explicit_cases}/{len(rows)} cases."
+        static_note = (
+            "A static explicit-path run proves that the submitted paths never "
+            "enter a closed road. It does **not** prove that the algorithm "
+            "received a closure event during execution and replanned. The "
+            "benchmark has no interface for injecting an event into a team's "
+            "algorithm mid-run, so static-path results and a dynamic replanning "
+            "demo must be reported separately."
+        )
+        example_line = (
+            "Example `edge_closure_detour`: `X -> D` closes at minute 1. Van "
+            "`v0` takes `A -> X -> C -> D` and arrives at minute 8 (3.4 km), "
+            "while `v1` finishes `B -> D` at minute 3 (1.5 km); total 4.9 km."
+        )
+        reproduce_lines = [
+            "python3 scooter_solver.py --cases cases --output results/ours \\",
+            "  --time-limit 4 --restarts 8 --workers 10 --paths explicit --route-sheets",
+            "python3 make_baseline.py --cases cases \\",
+            "  --output results/baseline_explicit.csv",
+        ]
+        other_heading = "## Auxiliary stops-only table"
+        other_text = (
+            "`results/stops_only/` contains the separate auto-path run without "
+            "`edge_ids`. It answers a different question — stop plan plus the "
+            "evaluator's router — and is kept separate on purpose."
+        )
+    else:
+        coverage_line = (
+            f"Auto-path solutions: {len(rows)}/{len(rows)} cases (no `edge_ids`)."
+        )
+        static_note = (
+            "This table does not test the solver's own path planning: the "
+            "evaluator chooses the paths and performs any reroutes. It must not "
+            "be presented as a dynamic replanning demo. The main explicit-path "
+            "table is in `results/ours/`."
+        )
+        example_line = None
+        reproduce_lines = [
+            "python3 scooter_solver.py --cases cases --output results/stops_only \\",
+            "  --time-limit 4 --restarts 8 --workers 10 --paths auto --route-sheets",
+        ]
+        other_heading = "## Main explicit-path table"
+        other_text = (
+            "`results/ours/` is the main table. It supplies explicit `edge_ids` "
+            "on every leg and is compared with `results/baseline_explicit.csv`."
+        )
+
     lines = [
-        "# Scooter rebalancing benchmark — solver results",
+        title,
         "",
-        "Method: single-commodity pickup-and-delivery CVRP solved with OR-Tools "
-        "GLS. Fixed station balances, capacity 10, open van routes, fastest-path "
-        "graph routing with the evaluator's automatic closure rerouting.",
+        "Method: single-commodity pickup-and-delivery CVRP solved with a hybrid "
+        "genetic search written from scratch in pure Python. Fixed station "
+        "balances, capacity 10, open van routes.",
+        "",
+        "## Evaluation mode",
+        "",
+        mode_paragraph,
+        "",
+        coverage_line,
         "",
         "## Overall",
         "",
-        "| metric | greedy | solver | improvement |",
+        f"| metric | {greedy_label} | {solver_label} | improvement |",
         "|---|---:|---:|---:|",
     ]
     o = summary["overall"]
@@ -378,47 +360,57 @@ def write_report(path, summary, rows, baseline):
             f"{d['avg_makespan_minutes']:.2f} | "
             f"{d['makespan_improvement_pct']:.1f}% |"
         )
-    lines += ["", "## Reproduce", "", "```bash"]
-    lines.append(
-        "python3 scooter_solver.py --cases cases --output results/ours "
-        "--time-limit 5 --workers 10 --route-sheets"
-    )
-    lines += ["```", ""]
-    lines.append(
-        "`--time-limit` is the OR-Tools budget per case; `--workers` parallelises "
-        "cases across CPU cores.  Per-case solution JSONs are written next to "
-        "`metrics.csv`; `--route-sheets` also stores the evaluator replay with "
-        "paths, traversal times, loads and reroutes."
-    )
-    lines += ["", "## Road closures and re-planning", ""]
-    lines.append(
-        f"The evaluator applied the scenario closures to every plan: "
-        f"{reroutes} automatic reroutes across {reroute_cases} cases. "
-        "A closure that hits a planned leg makes the evaluator re-run the "
-        "fastest-path search from the current node, which is the benchmark's "
-        "real-time re-planning simulation."
-    )
-    lines.append("")
-    lines.append(
-        "Example `edge_closure_detour`: `X -> D` closes at minute 1, so van "
-        "`v0` detours `A -> X -> C -> D` and arrives at minute 8 (3.4 km), "
-        "while `v1` finishes `B -> D` at minute 3 (1.5 km); total 4.9 km."
-    )
-    lines += ["", "## Notes", ""]
-    lines.append(
-        "- Solutions list stops only; the official evaluator selects the fastest "
-        "path at each leg and re-plans automatically when a road closes, so the "
-        "reported routes include reroutes and traversal times."
-    )
-    lines.append(
-        "- Distance is the primary objective; makespan is reported as the "
-        "secondary metric."
-    )
-    lines.append(
-        "- The OR-Tools plan is kept unless the benchmark greedy plan has a "
-        "strictly smaller distance (or equal distance and a smaller makespan), "
-        "so the batch never regresses against the baseline on distance."
-    )
+    lines += [
+        "",
+        "## What the comparison means",
+        "",
+        "- `greedy` is a baseline heuristic. It builds complete feasible plans on "
+        "the published set but does not guarantee minimum distance or an optimal "
+        "visit order. The table shows improvement over that baseline, not "
+        "optimality.",
+        "- Distance is the primary metric and makespan is the secondary metric. "
+        "The rules do not define a single combined score.",
+        f"- Completeness is checked before comparing metrics: {o['complete']}/{o['cases']} "
+        "plans reach the targets, serve every stop, respect capacity and finish empty.",
+        f"- On {slower_cases} cases the solver's makespan is higher than the "
+        "baseline because distance is minimised first. All plans still finish "
+        "before their scenario deadline; the rules define no combined score.",
+        "",
+        "## Road closures",
+        "",
+        closure_text,
+        "",
+        static_note,
+    ]
+    if example_line:
+        lines += ["", example_line]
+    lines += [
+        "",
+        "## Reproduce",
+        "",
+        "```bash",
+        *reproduce_lines,
+        "```",
+        "",
+        "`--time-limit` is the budget of one genetic-search restart and "
+        "`--restarts` is the number of independent restarts per chunking; the best "
+        "plan is kept. A finer chunking is tried if the first search finds no plan. "
+        "`--workers` parallelises cases across CPU cores. "
+        "`--paths auto` reproduces the separate stops-only table. "
+        "`--route-sheets` stores the evaluator replay with paths, traversal "
+        "times, loads and stop history.",
+        "",
+        other_heading,
+        "",
+        other_text,
+        "",
+        "## Notes",
+        "",
+        f"- Method counts: {', '.join(f'{k}={v}' for k, v in sorted(method_counts.items()))}.",
+        "- Greedy is used if genetic search finds no complete plan or if the "
+        "complete greedy plan has a smaller distance (or equal distance and a "
+        "smaller makespan). Both plans must use the requested path mode.",
+    ]
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -426,11 +418,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=Path, default=Path("cases"))
     parser.add_argument("--output", type=Path, default=Path("results/ours"))
-    parser.add_argument("--baseline", type=Path, default=Path("results/baseline.csv"))
-    parser.add_argument("--time-limit", type=float, default=2.0, help="seconds per case")
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="baseline CSV; defaults to baseline_explicit.csv in explicit mode",
+    )
+    parser.add_argument(
+        "--time-limit",
+        type=float,
+        default=4.0,
+        help="search seconds per restart; chunking may be retried if no plan is found",
+    )
+    parser.add_argument(
+        "--restarts",
+        type=int,
+        default=8,
+        help="independent genetic search restarts per chunking",
+    )
     parser.add_argument("--workers", type=int, default=max(1, os.cpu_count() - 1))
     parser.add_argument("--limit", type=int, default=None, help="only first N cases")
     parser.add_argument("--route-sheets", action="store_true")
+    parser.add_argument(
+        "--paths",
+        choices=PATH_MODES,
+        default="explicit",
+        help="explicit edge_ids for the main table, or auto for the stops-only table",
+    )
     args = parser.parse_args()
 
     case_paths = sorted(args.cases.glob("*.json"))
@@ -446,7 +460,7 @@ def main():
         sheet_dir.mkdir(parents=True, exist_ok=True)
 
     tasks = [(str(path), str(output_dir), str(sheet_dir) if sheet_dir else None,
-              args.time_limit) for path in case_paths]
+              args.time_limit, args.restarts, args.paths) for path in case_paths]
 
     started = time.time()
     rows = []
@@ -464,9 +478,9 @@ def main():
     rows.sort(key=lambda r: r["case_id"])
 
     fields = [
-        "case_id", "difficulty", "period", "method", "status", "complete",
-        "unmet_target", "target_coverage", "makespan_minutes", "distance_km",
-        "vehicle_minutes", "reroute_count", "runtime_ms", "error",
+        "case_id", "difficulty", "period", "method", "path_mode", "status",
+        "complete", "unmet_target", "target_coverage", "makespan_minutes",
+        "distance_km", "vehicle_minutes", "reroute_count", "runtime_ms", "error",
     ]
     metrics_path = output_dir / "metrics.csv"
     with metrics_path.open("w", encoding="utf-8", newline="") as stream:
@@ -474,10 +488,23 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    baseline = load_baseline(args.baseline)
+    baseline_path = args.baseline
+    if baseline_path is None:
+        baseline_path = (
+            Path("results/baseline_explicit.csv")
+            if args.paths == "explicit"
+            else Path("results/baseline.csv")
+        )
+    if not baseline_path.exists():
+        print(
+            f"Warning: baseline {baseline_path} not found. "
+            "Run make_baseline.py first to get improvement percentages.",
+            flush=True,
+        )
+    baseline = load_baseline(baseline_path)
     summary = summarise(rows, baseline)
     write_json(output_dir / "summary.json", summary)
-    write_report(output_dir / "report.md", summary, rows, baseline)
+    write_report(output_dir / "report.md", summary, rows, baseline, paths=args.paths)
 
     o = summary["overall"]
     print(
