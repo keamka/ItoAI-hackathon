@@ -235,6 +235,70 @@ paths. The results above are from a recorded run; reproduce the evaluation
 with the main-table commands. Exact scores may vary with the search time
 available on your machine.
 
+## Approaches that we also tested
+
+Before the hybrid genetic search, we built and benchmarked a separate solver
+with several metaheuristics from the course. They share one model: a
+plan is a permutation of station visits split between vans. A greedy decoder
+picks pickup and drop amounts and skips visits that miss the deadline, so
+every permutation decodes into a feasible plan. Travel costs come from A* on
+the road graph. That code is no longer in `main`; it is kept at commit
+[`7acf89a`](https://github.com/keamka/ItoAI-hackathon/tree/7acf89a) (`solver/`,
+`run_benchmark.py`). Per-case results are in
+[`results/all_algorithms.csv`](https://github.com/keamka/ItoAI-hackathon/blob/7acf89a/results/all_algorithms.csv)
+and the weight sweep is in
+[`results/sweep/`](https://github.com/keamka/ItoAI-hackathon/tree/7acf89a/results/sweep).
+
+The numbers below are **not directly comparable** with the main table:
+
+- **Closures were revealed in real time.** The planner did not see
+  `events` in advance. At each closure minute, it froze the vans' positions
+  and loads, removed the closed roads, and planned the remaining work again.
+  This uses a dynamic-replanning setting, not the static one used for the
+  main table.
+- **A different objective.** The search minimised `1000·unmet + km + w·makespan`
+  with `w = 1`, treating distance and makespan as equally important. The main
+  solver optimises distance first. As a result, these plans have shorter
+  makespans but longer total distances.
+- **A much smaller budget.** Each initial plan had 0.3/1/2 s
+  (easy/medium/hard). Each re-plan after a closure had 25% of that budget.
+  The main solver uses about 32 s nominally per case.
+
+Every plan was still replayed by the official evaluator. All stops included
+explicit `edge_ids`, including `[]` when the van was already at the station.
+All 1,000 plans were complete for every method listed. Means cover all 1,000
+cases with seed 1; lower values are better.
+
+| Method | Idea | distance_km | makespan_minutes | complete | runtime per case, s |
+|---|---|---:|---:|---:|---:|
+| greedy | best of a small portfolio of "scooters moved per minute/km" rules | 43.24 | 31.57 | 1000/1000 | 0.27 |
+| hill climbing | random moves; accepts moves that are not worse | 35.86 | 26.82 | 1000/1000 | 1.74 |
+| simulated annealing | Metropolis acceptance; geometric cooling | **35.76** | **26.74** | 1000/1000 | 1.75 |
+| tabu search | best of 30 sampled moves; recently moved visits are tabu | 36.48 | 27.01 | 1000/1000 | 1.75 |
+| local search only | descent and perturbation restarts (ablation) | 37.34 | 28.48 | 1000/1000 | 1.75 |
+| SA + local search | SA with a descent at the start, after each new best, and at the end | 35.87 | 26.78 | 1000/1000 | 1.75 |
+| genetic algorithm | PMX crossover, tournament selection, elitism | 39.30 | 29.00 | 1000/1000 | 1.75 |
+| ant colony optimization | Max-Min ant system on station-to-station moves | 39.67 | 29.01 | 1000/1000 | 1.76 |
+| particle swarm optimization | random-key encoding of the permutation | 42.32 | 31.32 | 1000/1000 | 1.76 |
+| SA + local search, `w = 0.3` | stronger emphasis on distance | **34.49** | 28.77 | 1000/1000 | 1.75 |
+| SA + local search, `w = 3` | stronger emphasis on makespan | 36.77 | **26.13** | 1000/1000 | 1.74 |
+
+For reference, the greedy baseline in the main table has 101.16 km and
+65.63 min. By difficulty, SA + local search (`w = 1`) averages
+9.0 / 27.0 / 72.6 km and 12.4 / 24.8 / 43.9 min (easy / medium / hard).
+
+What we learned:
+
+- With this small budget, hill climbing, SA, tabu search, and SA + local
+  search finished within about 2% of each other on both metrics, so none of
+  them is a clear winner on a single run.
+- Population methods (GA, ACO, PSO) performed worse with the same time budget.
+- The makespan weight controls the trade-off. With `w = 0.3`, distance went
+  down 4% and makespan went up 7% compared with `w = 1`. Even with `w = 0.3`,
+  these plans used about 28% more distance than the hybrid genetic search
+  in the main table, which optimises distance first with a much larger
+  budget.
+
 ## License
 
 MIT — see [`LICENSE`](./LICENSE).
