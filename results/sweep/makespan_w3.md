@@ -1,16 +1,16 @@
-# Benchmark results
+# Benchmark v2 results
 
 1000 cases, seeds [1], time scale 1.0, makespan weight 3.0, 0 errors.
 
-Final metrics of the brief: **metric 1** = makespan (time of the longest van), **metric 2** = total distance of all vans; both are means over cases, lower is better. `resolved` = cases where all imbalances are resolved (unmet = global-supply lower bound, nothing left to collect). `score` = benchmark score 100*unmet + 50*uncollected + km.
+Every solution is replayed by the official evaluator with our own road paths (`edge_ids`); closures are revealed to our planner only at their minute. **Metric 1** = makespan (finish of the last van), **metric 2** = total km; means over cases, lower is better. `complete` = all targets met and all vans empty. vs baseline: per case, both metrics <= baseline (dominates), equal, one better and one worse (trade-off), both >= (dominated).
 
 - `sa_ls` - Simulated annealing + local search (descent at start, on new best, polish)
-- `baseline_greedy` - greedy from benchmarks/benchmark.py
+- `baseline_greedy` - greedy from benchmarks/benchmark.py (the evaluator re-routes it around closures)
 
-| level | method | cases | resolved | metric 1: makespan, min | metric 2: total km | unmet | uncollected | target cov. | score | better / equal / worse vs baseline | runtime, s |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
-| easy | sa_ls | 331 | 331 | 42.8 | 23.2 | 0.00 | 0.00 | 1.000 | 23.2 | 0 / 0 / 0 | 0.30 |
-| medium | sa_ls | 330 | 248 | 116.5 | 102.2 | 0.56 | 4.15 | 0.996 | 365.9 | 0 / 0 / 0 | 1.05 |
-| hard | sa_ls | 330 | 147 | 174.9 | 275.0 | 37.91 | 42.68 | 0.922 | 6200.0 | 0 / 0 / 0 | 2.25 |
-| edge | sa_ls | 9 | 6 | 5.6 | 2.0 | 1.11 | 0.00 | 0.600 | 113.1 | 0 / 0 / 0 | 0.17 |
-| all | sa_ls | 1000 | 732 | 110.4 | 132.2 | 12.71 | 15.45 | 0.969 | 2175.4 | 0 / 0 / 0 | 1.19 |
+| level | method | cases | complete | metric 1: makespan, min | metric 2: total km | vehicle min | unmet | vs baseline: dominates / equal / trade-off / dominated | runtime, s |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| easy | sa_ls | 331 | 331 | 12.2 | 9.1 | 21.6 | 0.00 | 0 / 0 / 0 / 0 | 0.37 |
+| medium | sa_ls | 330 | 330 | 24.5 | 27.8 | 65.5 | 0.00 | 0 / 0 / 0 / 0 | 1.30 |
+| hard | sa_ls | 330 | 330 | 42.4 | 74.4 | 175.3 | 0.00 | 0 / 0 / 0 / 0 | 3.59 |
+| edge | sa_ls | 9 | 9 | 5.3 | 3.0 | 6.4 | 0.00 | 0 / 0 / 0 / 0 | 0.27 |
+| all | sa_ls | 1000 | 1000 | 26.1 | 36.8 | 86.7 | 0.00 | 0 / 0 / 0 / 0 | 1.74 |

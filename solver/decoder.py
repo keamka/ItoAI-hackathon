@@ -1,33 +1,36 @@
 """Decoder: token permutation -> feasible plan (indirect representation).
 
-Every permutation decodes into a plan that satisfies capacity, stock,
-distance budget and shift constraints, so all metaheuristics only search over
-orders and never produce invalid solutions. Quantities are chosen greedily:
+Every permutation decodes into a plan that respects capacity, stock and the
+deadline, so the metaheuristics only search over orders. Quantities are
+chosen greedily at each visit:
 
-* drop = min(charged load, station deficit)  (at any visited station);
-* pickup = min(surplus, free space, time slack, deficit of stations that are
-  still ahead in this van's segment minus charged load)  (look-ahead);
-* collect = min(required collection, free space, time slack)  (C-tokens only);
-* a token whose visit would do nothing, or does not fit in the van budget,
-  is skipped (no travel);
-* a C/P token that is blocked only by low-battery load triggers an automatic
-  depot detour when it fits.
+* drop   = min(load, deficit of the station),
+* pickup = min(surplus, free space, deficit of stations visited later by the
+           same van minus what is already on board)   (look-ahead),
+* a token whose visit would do nothing, or whose arrival is after the
+  deadline (or unreachable), is skipped (no travel).
+
+Vans start at their own nodes and do not return (benchmark v2). In ``build``
+mode a van that would finish with scooters on board gets its last pickups
+reduced ("trim"), so every van ends empty, as ``complete`` requires.
 """
 
-from .model import P, D, C, DEPOT, SEP
+from .model import SEP
 
 EPS = 1e-9
 
 
 class Decoded:
-    __slots__ = ("objective", "score", "unmet", "uncollected", "km", "makespan",
-                 "van_km", "van_minutes", "routes", "visits", "checkpoints")
+    __slots__ = ("objective", "unmet", "km", "makespan", "van_km", "van_minutes",
+                 "routes", "visits", "checkpoints")
 
     def as_solution(self, prob):
         routes = []
         for v, stops in enumerate(self.routes):
             if stops:
-                routes.append({"truck_id": prob.trucks[v][0], "stops": stops})
+                routes.append({"truck_id": prob.trucks[v][0],
+                               "stops": [{k: s[k] for k in ("station_id", "pickup", "drop") if k in s}
+                                         for s in stops]})
         return {"routes": routes}
 
 
@@ -55,8 +58,35 @@ def split_segments(prob, perm, start=0, first_van=0):
     return out
 
 
+def _trim(stops, extra):
+    """Reduce pickups (latest first) by ``extra`` so the van ends empty while
+    every drop stays covered by the load on board."""
+    loads = []  # load after drop (before pickup) at each stop
+    load = stops[0]["load_before"] if stops else 0
+    for s in stops:
+        load -= s.get("drop", 0)
+        loads.append(load)
+        load += s.get("pickup", 0)
+    for k in range(len(stops) - 1, -1, -1):
+        if extra <= 0:
+            break
+        pk = stops[k].get("pickup", 0)
+        if not pk:
+            continue
+        slack = min([loads[j] for j in range(k + 1, len(stops))], default=extra)
+        x = min(extra, pk, slack)
+        if x <= 0:
+            continue
+        stops[k]["pickup"] = pk - x
+        for j in range(k + 1, len(stops)):
+            loads[j] -= x
+        extra -= x
+    return extra
+
+
 def decode(prob, perm, build=False, resume=None):
-    """Return a Decoded object. ``build`` also fills routes (benchmark stops).
+    """Return a Decoded object. ``build`` also fills routes (stops with
+    station_id/pickup/drop and the matrix node index).
 
     ``resume=(previous_decoded, lo)``: the permutation equals the one decoded
     in ``previous_decoded`` before index ``lo``; vans that end before ``lo``
@@ -64,18 +94,15 @@ def decode(prob, perm, build=False, resume=None):
     """
     ttype, tnode = prob.ttype, prob.tnode
     km_m, t_m = prob.km, prob.tmin
-    svc = prob.svc
-    two_svc = 2 * svc
-    avail = prob.avail[:]
     target = prob.target
-    low = prob.low[:]
-    coll = prob.coll[:]
-    starts = getattr(prob, "starts", None)
+    avail = prob.avail[:]
+    deadline = prob.deadline + EPS
+    starts = prob.starts
     total_km = 0.0
     makespan = 0.0
     van_km, van_min = [], []
     routes = [] if build else None
-    visits = [] if build else None  # (van, node) sequence for pheromones etc.
+    visits = [] if build else None
     checkpoints = []
     first_van, first_idx = 0, 0
     if resume is not None and not build and prob.n_vans:
@@ -84,154 +111,99 @@ def decode(prob, perm, build=False, resume=None):
         k = 0
         while k + 1 < len(cps) and cps[k + 1][0] <= lo:
             k += 1
-        first_idx, av0, low0, coll0, total_km, makespan, vk, vm = cps[k]
-        avail, low, coll = av0[:], low0[:], coll0[:]
+        first_idx, av0, total_km, makespan, vk, vm = cps[k]
+        avail = av0[:]
         van_km, van_min = vk[:k], vm[:k]
         checkpoints = cps[:k]
         first_van = k
     segs = split_segments(prob, perm, first_idx, first_van) if prob.n_vans else []
     for v, seg_start, seg in segs:
         if not build:
-            checkpoints.append((seg_start, avail[:], low[:], coll[:], total_km, makespan,
-                                van_km, van_min))
-        _, cap, maxkm, shift = prob.trucks[v]
-        if starts:
-            st = starts[v]
-            pos, km, mins, ready, lowl = st["pos"], st["km"], st["minutes"], st["ready"], st["low"]
-            if not st.get("active", True):
-                seg = []
-        else:
-            pos, km, mins, ready, lowl = 0, 0.0, 0.0, 0, 0
+            checkpoints.append((seg_start, avail[:], total_km, makespan, van_km, van_min))
+        cap = prob.trucks[v][1]
+        st = starts[v]
+        pos, t, km, ready = st["pos"], st["minutes"], st["km"], st["ready"]
+        if not st["active"]:
+            seg = []
         stops = [] if build else None
-        # Look-ahead: deficit of distinct stations visited strictly after each
-        # position and before the next depot token (depot unloads charged load).
+        # look-ahead: deficit of distinct stations visited after each position
         L = len(seg)
         suffix = [0] * (L + 1)
         seen = set()
         acc = 0
         for k in range(L - 1, -1, -1):
             suffix[k + 1] = acc
-            t = seg[k]
-            if ttype[t] == DEPOT:
-                acc = 0
-                seen = set()
-            elif ttype[t] <= C:  # any station visit can drop (P, D, C)
-                node = tnode[t]
-                if node not in seen:
-                    seen.add(node)
-                    nd = target[node] - avail[node]
-                    if nd > 0:
-                        acc += nd
+            node = tnode[seg[k]]
+            if node not in seen:
+                seen.add(node)
+                nd = target[node] - avail[node]
+                if nd > 0:
+                    acc += nd
         suffix[0] = acc
         for k in range(L):
-            t = seg[k]
-            kind = ttype[t]
-            if kind == DEPOT:
-                if lowl > 0 and pos != 0:
-                    km += km_m[pos][0]
-                    mins += t_m[pos][0] + svc * (ready + lowl)
-                    ready = lowl = 0
-                    pos = 0
-                    if build:
-                        stops.append({"station_id": "depot"})
-                        visits.append((v, 0))
-                continue
-            node = tnode[t]
-            # quantities
+            node = tnode[seg[k]]
             av = avail[node]
             need = target[node] - av
             drop = ready if ready < need else (need if need > 0 else 0)
-            load_after = ready - drop + lowl
-            free = cap - load_after
-            av2 = av + drop
             pk = 0
-            sur = av2 - target[node]
+            sur = av + drop - target[node]
             if sur > 0:
                 want = suffix[k + 1] - (ready - drop)
                 if want > 0:
-                    pk = min(sur, want)
-            cl = coll[node] if kind == C else 0
-            desired = pk + cl
-            if desired > free and lowl > 0 and ready == 0 and pos != 0 and kind != D:
-                # depot detour to empty the van, then come back
-                dk = km + km_m[pos][0] + km_m[0][node] + km_m[node][0]
-                base = (mins + t_m[pos][0] + svc * lowl + t_m[0][node] + t_m[node][0])
-                if dk <= maxkm + EPS and base + two_svc * min(desired, cap) <= shift + EPS:
-                    km += km_m[pos][0]
-                    mins += t_m[pos][0] + svc * lowl
-                    lowl = 0
-                    pos = 0
-                    if build:
-                        stops.append({"station_id": "depot"})
-                        visits.append((v, 0))
-                    load_after = 0
-                    free = cap
-            if pk > free:
-                pk = free
-            if cl > free - pk:
-                cl = free - pk
-            if drop + pk + cl == 0:
+                    free = cap - ready + drop
+                    pk = min(sur, want, free)
+            if drop + pk == 0:
                 continue
-            dk = km + km_m[pos][node] + km_m[node][0]
-            if dk > maxkm + EPS:
+            arr = t + t_m[pos][node]
+            if arr > deadline:
                 continue
-            base = mins + t_m[pos][node] + t_m[node][0] + svc * (ready + lowl)
-            if base > shift + EPS:
-                continue
-            if svc > 0:
-                units = int((shift - base + EPS) / two_svc)
-                if pk > units:
-                    pk = units
-                if cl > units - pk:
-                    cl = units - pk
-                if drop + pk + cl == 0:
-                    continue
-            km += km_m[pos][node]
-            mins += t_m[pos][node] + svc * (drop + pk + cl)
-            ready += pk - drop
-            lowl += cl
-            avail[node] = av2 - pk
-            low[node] -= cl
-            coll[node] -= cl
-            pos = node
             if build:
-                stop = {"station_id": prob.ids[node]}
-                if drop:
-                    stop["drop"] = drop
-                if pk:
-                    stop["pickup"] = pk
-                if cl:
-                    stop["collect"] = cl
-                # Consecutive visits of one station stay separate stops (0 km),
-                # which keeps the evaluator's drop->pickup->collect order valid.
-                stops.append(stop)
+                stops.append({"station_id": prob.ids[node], "drop": drop, "pickup": pk,
+                              "node": node, "from": pos, "arrive": arr, "load_before": ready})
                 visits.append((v, node))
-        if pos != 0 or ready + lowl > 0:
-            km += km_m[pos][0]
-            mins += t_m[pos][0] + svc * (ready + lowl)
+            km += km_m[pos][node]
+            t = arr
+            ready += pk - drop
+            avail[node] = av + drop - pk
+            pos = node
+        if build and ready > 0:
+            # trimmed scooters simply stay at their (surplus) stations
+            ready = _trim(stops, ready)
+            avail = _replay_avail(prob, routes + [stops], v)
+        if build:
+            for s in stops:
+                if not s["pickup"]:
+                    del s["pickup"]
+                if not s["drop"]:
+                    del s["drop"]
+            routes.append(stops)
         total_km += km
         van_km.append(km)
-        van_min.append(mins)
-        if mins > makespan:
-            makespan = mins
-        if build:
-            routes.append(stops)
+        van_min.append(t)
+        if t > makespan:
+            makespan = t
     unmet = 0
-    unc = 0
-    for i in range(1, prob.n):
+    for i in range(prob.S):
         d = target[i] - avail[i]
         if d > 0:
             unmet += d
-        if coll[i] > 0:
-            unc += coll[i]
     res = Decoded()
-    res.unmet, res.uncollected, res.km, res.makespan = unmet, unc, total_km, makespan
-    res.score = prob.w_unmet * unmet + prob.w_unc * unc + prob.w_km * total_km
-    res.objective = res.score + prob.makespan_weight * makespan
+    res.unmet, res.km, res.makespan = unmet, total_km, makespan
+    res.objective = (prob.w_unmet * unmet + prob.km_weight * total_km
+                     + prob.makespan_weight * makespan)
     res.van_km, res.van_minutes = van_km, van_min
     res.routes, res.visits = routes, visits
     res.checkpoints = checkpoints
     return res
+
+
+def _replay_avail(prob, routes, upto):
+    """Station stock after the given routes (used after trimming)."""
+    avail = prob.avail[:]
+    for stops in routes[:upto + 1]:
+        for s in stops:
+            avail[s["node"]] += s.get("drop", 0) - s.get("pickup", 0)
+    return avail
 
 
 def objective(prob, perm):

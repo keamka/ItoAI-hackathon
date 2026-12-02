@@ -22,33 +22,30 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 import benchmark as B  # noqa: E402
 
 from solver.algorithms import ALGORITHMS, DESCRIPTIONS, solve  # noqa: E402
-from solver.model import DEFAULT_MAKESPAN_WEIGHT, Problem  # noqa: E402
+from solver.model import DEFAULT_MAKESPAN_WEIGHT  # noqa: E402
 
-FIELDS = ["case_id", "difficulty", "period", "method", "seed", "status", "resolved", "unmet_target",
-          "uncollected", "target_coverage", "collection_coverage", "distance_km",
-          "vehicle_minutes", "makespan_min", "score", "lower_bound_unmet", "runtime_ms", "error"]
+FIELDS = ["case_id", "difficulty", "period", "method", "seed", "status", "complete", "unmet_target",
+          "target_coverage", "makespan_minutes", "distance_km", "vehicle_minutes", "reroute_count",
+          "closures", "replans", "runtime_ms", "error"]
 
 
 def run_one(job):
     path, algo, seed, scale, sol_dir, mw = job
     case = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     row = {"case_id": case["id"], "difficulty": case["difficulty"], "period": case["period"],
-           "method": algo, "seed": seed}
+           "method": algo, "seed": seed, "closures": len(case["events"])}
     t = time.perf_counter()
     try:
+        info = {}
         if algo == "baseline_greedy":
-            sol, info = B.greedy(case), {}
+            sol = B.greedy(case)  # evaluator re-routes around closures itself
         elif algo == "no_op":
-            sol, info = {"routes": []}, {}
+            sol = {"routes": []}
         else:
             sol, info = solve(case, algo, seed=seed, time_scale=scale, makespan_weight=mw)
-        m = B.evaluate(case, sol)  # raises on any infeasibility
-        row.update({k: v for k, v in m.items() if k != "routes"})
-        row["makespan_min"] = max((r["minutes"] for r in m["routes"]), default=0.0)
-        lb = Problem(case).lower_bound_unmet()
-        row["lower_bound_unmet"] = lb
-        # "all imbalances resolved" as far as the global supply allows
-        row["resolved"] = int(m["unmet_target"] == lb and m["uncollected"] == 0)
+        m = B.evaluate(case, sol)  # raises on any infeasibility (closed road, deadline, stock)
+        row.update({k: v for k, v in m.items() if k in FIELDS})
+        row["replans"] = sum(e["decision"] == "replan" for e in info.get("events", []))
         row["status"] = "ok"
         if sol_dir:
             out = Path(sol_dir) / f"{case['id']}.{algo}.s{seed}.json"
@@ -65,28 +62,30 @@ def summarize(rows, algos):
     for r in ok:
         groups[(r["difficulty"], r["method"])].append(r)
         groups[("all", r["method"])].append(r)
-    base = {(r["case_id"], r["seed"]): float(r["score"]) for r in ok if r["method"] == "baseline_greedy"}
-    base_any = {r["case_id"]: float(r["score"]) for r in ok if r["method"] == "baseline_greedy"}
-    lines = ["| level | method | cases | resolved | metric 1: makespan, min | metric 2: total km | "
-             "unmet | uncollected | target cov. | score | better / equal / worse vs baseline | runtime, s |",
-             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|"]
+    base = {r["case_id"]: (float(r["makespan_minutes"]), float(r["distance_km"]))
+            for r in ok if r["method"] == "baseline_greedy"}
+    lines = ["| level | method | cases | complete | metric 1: makespan, min | metric 2: total km | "
+             "vehicle min | unmet | vs baseline: dominates / equal / trade-off / dominated | runtime, s |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---|---:|"]
     for level in ("easy", "medium", "hard", "edge", "all"):
         for algo in algos:
             g = groups.get((level, algo))
             if not g:
                 continue
             mean = lambda k: statistics.fmean(float(r[k]) for r in g)  # noqa: E731
-            cmp_ = [0, 0, 0]
+            cmp_ = [0, 0, 0, 0]
             for r in g:
-                b = base.get((r["case_id"], r["seed"]), base_any.get(r["case_id"]))
-                if b is None:
+                b = base.get(r["case_id"])
+                if b is None or r["complete"] not in ("True", True):
                     continue
-                s = float(r["score"])
-                cmp_[0 if s < b - 1e-6 else 1 if abs(s - b) <= 1e-6 else 2] += 1
-            resolved = sum(int(r["resolved"]) for r in g)
-            lines.append(f"| {level} | {algo} | {len(g)} | {resolved} | {mean('makespan_min'):.1f} | "
-                         f"{mean('distance_km'):.1f} | {mean('unmet_target'):.2f} | {mean('uncollected'):.2f} | "
-                         f"{mean('target_coverage'):.3f} | {mean('score'):.1f} | {cmp_[0]} / {cmp_[1]} / {cmp_[2]} | "
+                ms, km = float(r["makespan_minutes"]), float(r["distance_km"])
+                le = ms <= b[0] + 1e-6 and km <= b[1] + 1e-6
+                ge = ms >= b[0] - 1e-6 and km >= b[1] - 1e-6
+                cmp_[1 if le and ge else 0 if le else 3 if ge else 2] += 1
+            complete = sum(r["complete"] in ("True", True) for r in g)
+            lines.append(f"| {level} | {algo} | {len(g)} | {complete} | {mean('makespan_minutes'):.1f} | "
+                         f"{mean('distance_km'):.1f} | {mean('vehicle_minutes'):.1f} | "
+                         f"{mean('unmet_target'):.2f} | {' / '.join(map(str, cmp_))} | "
                          f"{mean('runtime_ms') / 1000:.2f} |")
     return "\n".join(lines)
 
@@ -100,7 +99,7 @@ def main():
     ap.add_argument("--step", type=int, default=1, help="use every N-th case")
     ap.add_argument("--time-scale", type=float, default=1.0, help="multiply search budgets")
     ap.add_argument("--makespan-weight", type=float, default=DEFAULT_MAKESPAN_WEIGHT,
-                    help="objective = benchmark score + w * makespan")
+                    help="objective = 1000*unmet + km + w * makespan")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--output", type=Path, default=ROOT / "results" / "all_algorithms.csv")
     ap.add_argument("--solutions", type=Path, help="directory for solution JSON files")
@@ -131,14 +130,16 @@ def main():
     table = summarize(rows, a.algos)
     md = a.output.with_suffix(".md")
     desc = "\n".join(f"- `{k}` - {v}" for k, v in DESCRIPTIONS.items() if k in a.algos)
-    md.write_text(f"# Benchmark results\n\n{len(paths)} cases, seeds {a.seeds}, time scale {a.time_scale}, "
+    md.write_text(f"# Benchmark v2 results\n\n{len(paths)} cases, seeds {a.seeds}, time scale {a.time_scale}, "
                   f"makespan weight {a.makespan_weight}, {len(errors)} errors.\n\n"
-                  f"Final metrics of the brief: **metric 1** = makespan (time of the longest van), "
-                  f"**metric 2** = total distance of all vans; both are means over cases, lower is better. "
-                  f"`resolved` = cases where all imbalances are resolved (unmet = global-supply lower bound, "
-                  f"nothing left to collect). `score` = benchmark score 100*unmet + 50*uncollected + km.\n\n"
-                  f"{desc}\n- `baseline_greedy` - greedy from benchmarks/benchmark.py\n\n{table}\n",
-                  encoding="utf-8")
+                  f"Every solution is replayed by the official evaluator with our own road paths "
+                  f"(`edge_ids`); closures are revealed to our planner only at their minute. "
+                  f"**Metric 1** = makespan (finish of the last van), **metric 2** = total km; means over "
+                  f"cases, lower is better. `complete` = all targets met and all vans empty. "
+                  f"vs baseline: per case, both metrics <= baseline (dominates), equal, one better and one "
+                  f"worse (trade-off), both >= (dominated).\n\n"
+                  f"{desc}\n- `baseline_greedy` - greedy from benchmarks/benchmark.py "
+                  f"(the evaluator re-routes it around closures)\n\n{table}\n", encoding="utf-8")
     print(table)
     print(f"{len(rows)} runs, {len(errors)} errors, {time.perf_counter() - t:.0f}s -> {a.output}, {md}")
     for r in errors[:10]:

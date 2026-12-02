@@ -1,158 +1,152 @@
-"""Constructive heuristics: greedy "value per km" insertion and its stochastic
+"""Constructive heuristics: greedy "value per minute/km" and its stochastic
 variant used by Ant Colony Optimization.
 
-Each van starts at the depot (or its replanning start state) and repeatedly
-chooses the next token with the best ratio
+Vans are built one after another (the same order in which the decoder
+replays them, so the decoded plan equals the constructed one). Each van
+starts at its current location and repeatedly chooses the next station with
+the best ratio
 
-    value = w_unmet * drop + w_unc * collect + k * w_unmet * pickup
-    ratio = value / (travel minutes + service minutes + 0.5)   (or per km)
+    value = drop + k * pickup            (scooters moved towards the target)
+    ratio = value / (travel minutes + 0.5)   or   value / (travel km + 0.1)
 
-among feasible tokens (the van must still be able to return to the depot within
-its km and shift budgets). When the van is blocked by low-battery load it goes
-to the depot. The result is encoded as a token permutation for the decoder.
+among stations reachable before the deadline. To spread work over the fleet
+(low makespan) every van except the last stops taking new pickups at a time
+cap and only delivers what it carries; ``greedy_solve`` tries several caps
+and also the "interleaved" order (the van that is free earliest moves next).
+The result is encoded as a token permutation for the decoder.
 """
 
 from .decoder import decode
-from .model import C, DEPOT, P
+from .model import D, P
 
 EPS = 1e-9
 
 
-def construct(prob, rng=None, tau=None, alpha=1.0, beta=2.0, candidates=12,
-              pk_weight=1.2, per_minute=True):
+def construct(prob, rng=None, tau=None, alpha=1.0, beta=2.0, candidates=8,
+              pk_weight=0.7, per_minute=True, time_cap=None, interleave=False):
     """Greedy when ``rng`` is None, otherwise roulette (ACO) over top candidates.
-
-    Returns (perm, edges) where edges are (from_node, to_node) moves used for
-    pheromone updates.
-    """
+    Returns (perm, edges) where edges are (from, to) matrix-index moves."""
     ttype, tnode = prob.ttype, prob.tnode
-    km_m, t_m, svc = prob.km, prob.tmin, prob.svc
+    km_m, t_m = prob.km, prob.tmin
     avail = prob.avail[:]
     target = prob.target
-    coll = prob.coll[:]
-    starts = getattr(prob, "starts", None)
     free_tokens = {}
     for t in prob.work_tokens:
         free_tokens.setdefault((tnode[t], ttype[t]), []).append(t)
     for lst in free_tokens.values():
         lst.reverse()
     keys = list(free_tokens)
-    depot_pool = list(prob.depot_tokens)
-    seps = list(prob.sep_tokens)
-    perm, edges = [], []
-    global_need = sum(max(0, target[i] - avail[i]) for i in range(1, prob.n))
-    for v in range(prob.n_vans):
-        _, cap, maxkm, shift = prob.trucks[v]
-        if starts:
-            st = starts[v]
-            pos, km, mins, ready, lowl = st["pos"], st["km"], st["minutes"], st["ready"], st["low"]
-            active = st.get("active", True)
-        else:
-            pos, km, mins, ready, lowl = 0, 0.0, 0.0, 0, 0
-            active = True
-        while active:
-            best = []
-            for key in keys:
-                node, kind = key
-                av = avail[node]
-                need = target[node] - av
-                drop = min(ready, need) if need > 0 else 0
-                free = cap - (ready - drop) - lowl
-                sur = av + drop - target[node]
-                pk = 0
-                if kind == P and sur > 0:
-                    pk = max(0, min(sur, free, global_need - (ready - drop)))
-                cl = min(coll[node], free - pk) if kind == C else 0
-                if drop + pk + cl == 0:
-                    continue
-                if km + km_m[pos][node] + km_m[node][0] > maxkm + EPS:
-                    continue
-                base = mins + t_m[pos][node] + t_m[node][0] + svc * (ready + lowl)
-                if base > shift + EPS:
-                    continue
-                if svc > 0:
-                    units = int((shift - base + EPS) / (2 * svc))
-                    pk = min(pk, units)
-                    cl = min(cl, units - pk)
-                    if drop + pk + cl == 0:
-                        continue
-                value = prob.w_unmet * drop + prob.w_unc * cl + pk_weight * prob.w_unmet * pk
-                if per_minute:
-                    eta = value / (t_m[pos][node] + svc * (drop + 2 * (pk + cl)) + 0.5)
-                else:
-                    eta = value / (km_m[pos][node] + 0.2)
-                best.append((eta, key, drop, pk, cl))
-            if not best:
-                if lowl > 0 and pos != 0 and _any_collect_left(keys, coll):
-                    # empty the van and try again
-                    t = depot_pool.pop() if depot_pool else prob.add_token(DEPOT, 0)
-                    perm.append(t)
-                    edges.append((pos, 0))
-                    km += km_m[pos][0]
-                    mins += t_m[pos][0] + svc * (ready + lowl)
-                    ready = lowl = 0
-                    pos = 0
-                    continue
+    need_total = sum(max(0, target[i] - avail[i]) for i in range(prob.S))
+    state = []
+    for v, st in enumerate(prob.starts):
+        state.append([st["minutes"], st["pos"], st["ready"], st["active"]])
+    seqs = [[] for _ in range(prob.n_vans)]
+    edges = []
+    deadline = prob.deadline + EPS
+    if time_cap is None:
+        time_cap = getattr(prob, "greedy_cap", None) or float("inf")
+    last_van = max((v for v, s in enumerate(state) if s[3]), default=-1)
+    while True:
+        if interleave:
+            # the van that is free earliest acts next (balanced, but the
+            # decoder replays vans one by one, so shared stations may differ)
+            order = sorted((s[0], v) for v, s in enumerate(state) if s[3])
+            if not order:
                 break
-            if rng is None:
-                choice = max(best)
-            else:
-                best.sort(reverse=True)
-                best = best[:candidates]
-                weights = [(b[0] ** beta) * ((tau[pos][b[1][0]] if tau else 1.0) ** alpha)
-                           for b in best]
-                r = rng.random() * sum(weights)
-                acc = 0.0
-                choice = best[-1]
-                for b, w in zip(best, weights):
-                    acc += w
-                    if acc >= r:
-                        choice = b
-                        break
-            _, key, drop, pk, cl = choice
-            node = key[0]
-            lst = free_tokens[key]
-            t = lst.pop() if lst else prob.add_token(key[1], node)
-            perm.append(t)
-            edges.append((pos, node))
-            km += km_m[pos][node]
-            mins += t_m[pos][node] + svc * (drop + pk + cl)
-            ready += pk - drop
-            lowl += cl
-            avail[node] += drop - pk
-            coll[node] -= cl
-            global_need -= drop
-            pos = node
-            # if the van is full of low-battery scooters, plan a depot trip
-            if lowl > 0 and cap - ready - lowl <= 0 and ready == 0:
-                t = depot_pool.pop() if depot_pool else prob.add_token(DEPOT, 0)
-                perm.append(t)
-                edges.append((pos, 0))
-                km += km_m[pos][0]
-                mins += t_m[pos][0] + svc * lowl
-                lowl = 0
-                pos = 0
-        perm.append(seps[v])
+            v = order[0][1]
+            capped = False
+        else:
+            # vans in decoder order; the next one starts when this one is done
+            order = [v for v, s in enumerate(state) if s[3]]
+            if not order:
+                break
+            v = order[0]
+            capped = v != last_van and state[v][0] >= time_cap
+        t, pos, ready, _ = state[v]
+        cap = prob.trucks[v][1]
+        best = []
+        for key in keys:
+            node, kind = key
+            av = avail[node]
+            need = target[node] - av
+            drop = min(ready, need) if need > 0 else 0
+            pk = 0
+            sur = av + drop - target[node]
+            if kind == P and sur > 0 and not capped:
+                pk = max(0, min(sur, cap - ready + drop, need_total - (ready - drop)))
+            if drop + pk == 0:
+                continue
+            arr = t + t_m[pos][node]
+            if arr > deadline:
+                continue
+            value = drop + pk_weight * pk
+            cost = (t_m[pos][node] + 0.5) if per_minute else (km_m[pos][node] + 0.1)
+            best.append((value / cost, key, drop, pk))
+        if not best:
+            state[v][3] = False
+            continue
+        if rng is None:
+            choice = max(best)
+        else:
+            best.sort(reverse=True)
+            best = best[:candidates]
+            weights = [(b[0] ** beta) * ((tau[pos][b[1][0]] if tau else 1.0) ** alpha) for b in best]
+            r = rng.random() * sum(weights)
+            acc = 0.0
+            choice = best[-1]
+            for b, w in zip(best, weights):
+                acc += w
+                if acc >= r:
+                    choice = b
+                    break
+        _, key, drop, pk = choice
+        node = key[0]
+        lst = free_tokens[key]
+        tok = lst.pop() if lst else prob.add_token(key[1], node)
+        seqs[v].append(tok)
+        edges.append((pos, node))
+        state[v][0] = t + t_m[pos][node]
+        state[v][1] = node
+        state[v][2] = ready + pk - drop
+        avail[node] += drop - pk
+        need_total -= drop
+    perm = []
+    for v in range(prob.n_vans):
+        perm.extend(seqs[v])
+        perm.append(prob.sep_tokens[v])
     for lst in free_tokens.values():
         perm.extend(lst)
-    perm.extend(depot_pool)
     return prob.complete(perm), edges
 
 
-def _any_collect_left(keys, coll):
-    return any(kind == C and coll[node] > 0 for node, kind in keys)
-
-
-GREEDY_PORTFOLIO = [dict(pk_weight=w, per_minute=pm) for w in (0.7, 1.2, 1.5) for pm in (True, False)]
+GREEDY_PORTFOLIO = [dict(pk_weight=w, per_minute=pm) for w in (0.5, 1.0) for pm in (True, False)]
+CAP_FACTORS = (0.6, 0.8, 1.0, 1.2)
 
 
 def greedy_solve(prob):
-    """Best of a small portfolio of greedy rules (value per minute / per km,
-    different weights of a pickup that is still to be delivered)."""
-    best, best_f = None, float("inf")
+    """Best of a small portfolio: greedy rules x {interleaved fleet, vans one
+    by one with a time cap}. The cap is a share of the time one van alone
+    would need (T1 / number of vans). The interleaved variant is usually the
+    best balanced; the capped one is always consistent with the decoder."""
+    active = sum(1 for s in prob.starts if s["active"]) or 1
+    best, best_f, best_cap = None, float("inf"), None
     for kw in GREEDY_PORTFOLIO:
-        perm, _ = construct(prob, **kw)
-        f = decode(prob, perm).objective
-        if f < best_f:
-            best, best_f = perm, f
+        perm, _ = construct(prob, interleave=True, **kw)
+        obj = decode(prob, perm).objective
+        if obj < best_f:
+            best, best_f, best_cap = perm, obj, None
+        alone, _ = construct(prob, time_cap=0.0, **kw)  # only the last van works
+        res = decode(prob, alone)
+        t1 = max(res.van_minutes) if res.van_minutes else 0.0
+        t0 = min(s["minutes"] for s in prob.starts)
+        for f in CAP_FACTORS:
+            cap = t0 + (t1 - t0) / active * f
+            perm, _ = construct(prob, time_cap=cap, **kw)
+            obj = decode(prob, perm).objective
+            if obj < best_f:
+                best, best_f, best_cap = perm, obj, cap
+    prob.greedy_cap = best_cap  # reused by the ACO ants
     return prob.complete(best)
+
+
+__all__ = ["construct", "greedy_solve", "D", "P"]

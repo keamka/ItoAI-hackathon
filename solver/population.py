@@ -92,7 +92,7 @@ def ant_colony(prob, perm, rng, time_limit, ants=8, alpha=1.0, beta=2.0,
         res = decode(prob, p, build=True)
         prev = {}
         for v, node in res.visits:
-            a = prev.get(v, 0)
+            a = prev.get(v, prob.starts[v]["pos"])
             tau[a][node] = min(tau_max, tau[a][node] + amount * best_f / max(f, 1e-9))
             prev[v] = node
 

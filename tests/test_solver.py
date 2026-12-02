@@ -1,8 +1,10 @@
 """Run from hackathon/:  python -m unittest discover -s tests -v"""
 
 import json
+import math
 import random
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -14,12 +16,11 @@ import benchmark as B  # noqa: E402
 from solver.algorithms import ALGORITHMS, solve  # noqa: E402
 from solver.construct import greedy_solve  # noqa: E402
 from solver.decoder import decode  # noqa: E402
-from solver.hybrid import descent  # noqa: E402
-from solver.graph import CityGraph  # noqa: E402
+from solver.graph import RoadNetwork  # noqa: E402
+from solver.hybrid import _moves_for, descent  # noqa: E402
 from solver.local_search import neighbour  # noqa: E402
 from solver.model import Problem  # noqa: E402
 from solver.population import pmx  # noqa: E402
-from solver.simulate import run_simulation  # noqa: E402
 
 CASES = ROOT / "benchmarks" / "cases"
 
@@ -28,44 +29,62 @@ def load(name):
     return json.loads((CASES / f"{name}.json").read_text(encoding="utf-8"))
 
 
-SAMPLE = ["easy_morning_s11", "easy_night_s22", "medium_night_s33", "hard_daytime_s11",
-          "hard_night_s11"]
+SAMPLE = ["easy_morning_s11", "medium_night_s33", "hard_daytime_s11", "hard_evening_s22"]
 EDGE = sorted(p.stem for p in CASES.glob("edge_*.json"))
 
 
+def problem(name):
+    case = load(name)
+    return Problem(case, RoadNetwork(case))
+
+
 class SolverTests(unittest.TestCase):
-    def test_every_algorithm_is_feasible(self):
+    def test_every_algorithm_is_valid_and_complete(self):
         for name in SAMPLE + EDGE:
             case = load(name)
             for algo in ALGORITHMS:
                 with self.subTest(case=name, algo=algo):
-                    sol, info = solve(case, algo, seed=3, time_limit=0.15)
-                    m = B.evaluate(case, sol)  # raises if infeasible
-                    self.assertAlmostEqual(m["score"], info["score"], places=6)
-                    self.assertGreaterEqual(m["unmet_target"], info["lower_bound_unmet"])
+                    sol, _ = solve(case, algo, seed=3, time_limit=0.1)
+                    m = B.evaluate(case, sol)  # raises on closed roads, deadline, stock
+                    self.assertTrue(m["complete"])
+                    for route in sol["routes"]:
+                        self.assertTrue(all("edge_ids" in s for s in route["stops"]))
 
-    def test_edge_cases_match_reference(self):
+    def test_edge_cases_not_worse_than_reference(self):
         for name in EDGE:
             ref = json.loads((ROOT / "benchmarks" / "reference" / f"{name}.json").read_text("utf-8"))
-            case = load(name)
-            sol, _ = solve(case, "sa", seed=1, time_limit=0.2)
-            m = B.evaluate(case, sol)
+            sol, _ = solve(load(name), "sa_ls", seed=1, time_limit=0.2)
+            m = B.evaluate(load(name), sol)
             with self.subTest(case=name):
-                self.assertLessEqual(m["score"], ref["expected"]["score"] + 1e-6)
+                self.assertTrue(m["complete"])
+                self.assertLessEqual(m["makespan_minutes"], ref["expected"]["makespan_minutes"] + 1e-6)
+                self.assertLessEqual(m["distance_km"], ref["expected"]["distance_km"] + 1e-6)
+
+    def test_closures_are_revealed_in_real_time(self):
+        case = load("edge_closure_detour")
+        sol, info = solve(case, "sa_ls", seed=1, time_limit=0.1)
+        self.assertEqual(len(info["events"]), 1)
+        self.assertEqual(info["events"][0]["minute"], case["events"][0]["at_minute"])
+        closed = set(case["events"][0]["edge_ids"])
+        m = B.evaluate(case, sol)
+        for r in m["routes"]:
+            for tr in r["traversals"]:
+                if tr["edge_id"] in closed:
+                    self.assertLess(tr["depart_minute"], case["events"][0]["at_minute"])
 
     def test_beats_baseline_on_sample(self):
         for name in SAMPLE:
             case = load(name)
-            base = B.evaluate(case, B.greedy(case))["score"]
-            prob = Problem(case)
-            ours = decode(prob, greedy_solve(prob)).score
+            base = B.evaluate(case, B.greedy(case))
+            ours = B.evaluate(case, solve(case, "greedy", seed=1)[0])
             with self.subTest(case=name):
-                self.assertLessEqual(ours, base + 1e-6)
+                self.assertLessEqual(ours["makespan_minutes"] + ours["distance_km"],
+                                     base["makespan_minutes"] + base["distance_km"] + 1e-6)
 
     def test_incremental_decoding(self):
         rng = random.Random(0)
         for name in SAMPLE:
-            prob = Problem(load(name))
+            prob = problem(name)
             cur = greedy_solve(prob)
             cur_r = decode(prob, cur)
             for _ in range(200):
@@ -77,16 +96,29 @@ class SolverTests(unittest.TestCase):
                 if rng.random() < 0.5:
                     cur, cur_r = cand, a
 
+    def test_build_routes_end_empty(self):
+        rng = random.Random(2)
+        for name in SAMPLE:
+            prob = problem(name)
+            perm = greedy_solve(prob)
+            for _ in range(30):
+                perm, _, _ = neighbour(perm, rng, prob)
+                res = decode(prob, perm, build=True)
+                for stops in res.routes:
+                    load = 0
+                    for s in stops:
+                        load -= s.get("drop", 0)
+                        self.assertGreaterEqual(load, 0)
+                        load += s.get("pickup", 0)
+                        self.assertLessEqual(load, 10)
+                    self.assertEqual(load, 0)
+
     def test_descent_reaches_local_optimum(self):
-        import time
-        prob = Problem(load("medium_night_s33"))
+        prob = problem("medium_night_s33")
         perm = greedy_solve(prob)
         start = decode(prob, perm)
         p, r, _ = descent(prob, perm, start, random.Random(0), time.perf_counter() + 30)
         self.assertLessEqual(r.objective, start.objective)
-        self.assertAlmostEqual(r.objective, decode(prob, p).objective, places=6)
-        # no single move of the descent neighbourhood improves the result
-        from solver.hybrid import _moves_for
         pos_of = {x: k for k, x in enumerate(p)}
         for t in p:
             for cand, _ in _moves_for(prob, p, pos_of, t, random.Random(1), 5):
@@ -103,75 +135,42 @@ class SolverTests(unittest.TestCase):
 
 class GraphTests(unittest.TestCase):
     @staticmethod
-    def reference_distances(g, src):
-        """Test-only exhaustive check (Bellman-Ford style relaxation)."""
-        dist = [float("inf")] * len(g.xy)
+    def reference(net, src):
+        """Test-only exhaustive relaxation (Bellman-Ford) on open roads."""
+        dist = [math.inf] * len(net.node_ids)
         dist[src] = 0.0
         changed = True
         while changed:
             changed = False
-            for e, d in enumerate(g.edges):
-                w = g.edge_minutes(e)
-                for a, b in ((d["u"], d["v"]), (d["v"], d["u"])):
-                    if dist[a] + w < dist[b] - 1e-12:
-                        dist[b] = dist[a] + w
-                        changed = True
+            for k in range(len(net.edge_ids)):
+                if k in net.closed:
+                    continue
+                a, b = net.e_from[k], net.e_to[k]
+                if dist[a] + net.e_min[k] < dist[b] - 1e-12:
+                    dist[b] = dist[a] + net.e_min[k]
+                    changed = True
         return dist
 
-    def test_astar_is_optimal_and_blocking(self):
-        case = load("medium_morning_s11")
-        g = CityGraph.from_case(case, seed=2)
-        rng = random.Random(0)
-        dist = self.reference_distances(g, g.poi[0])
-        for _ in range(30):
-            goal = rng.choice(g.poi)
-            self.assertAlmostEqual(g.astar(g.poi[0], goal)[0], dist[goal], places=9)
-        goal = g.poi[5]
-        before, _, path = g.astar(g.poi[0], goal)
-        e = next(e for e in g.path_edges(path) if g.edges[e]["cls"] != "link")
-        g.block(e)
-        after, _, path2 = g.astar(g.poi[0], goal)
-        self.assertNotIn(e, g.path_edges(path2))
-        self.assertGreaterEqual(after, before - 1e-9)
-
-    def test_cache_invalidation_matches_fresh_astar(self):
+    def test_astar_optimal_and_closure_cache(self):
         case = load("hard_morning_s11")
-        g = CityGraph.from_case(case, seed=3)
-        nodes = g.poi[:20]
-        km, tm = g.matrices(nodes)
-        _, _, path = g.astar(nodes[0], nodes[7])
-        e = next(e for e in g.path_edges(path) if g.edges[e]["cls"] != "link")
-        g.block(e)
-        g.jam(next(iter(g.path_edges(g.astar(nodes[1], nodes[9])[2]))), 2.5)
-        km2, tm2 = g.matrices(nodes)
-        for i in range(len(nodes)):
-            for j in range(i + 1, len(nodes)):
-                self.assertAlmostEqual(tm2[i][j], g.astar(nodes[i], nodes[j])[0], places=9)
-        self.assertGreater(tm2[0][7], tm[0][7] - 1e-9)
+        net = RoadNetwork(case)
+        nodes = list(range(0, len(net.node_ids), 5))
+        net.matrices(nodes)
+        net.close(case["events"][0]["edge_ids"] + case["events"][1]["edge_ids"])
+        km, tm = net.matrices(nodes)
+        for i, a in enumerate(nodes[:4]):
+            dist = self.reference(net, a)
+            for j, b in enumerate(nodes):
+                self.assertAlmostEqual(tm[i][j], dist[b], places=9)
+        for i, a in enumerate(nodes):
+            for j, b in enumerate(nodes):
+                if a != b:
+                    self.assertAlmostEqual(tm[i][j], net.astar(a, b)[0], places=9)
 
-    def test_traffic_depends_on_period(self):
-        case = load("medium_morning_s11")
-        g = CityGraph.from_case(case, seed=1)
-        morning = sum(d["mult"] for d in g.edges)
-        g.set_period("night")
-        self.assertGreater(morning, sum(d["mult"] for d in g.edges))
-
-
-class SimulationTests(unittest.TestCase):
-    def test_blocking_and_replanning_is_valid(self):
-        for name in ["easy_night_s11", "medium_morning_s22", "edge_capacity_multiple_trips"]:
-            sim = run_simulation(load(name), "sa", seed=1, plan_time=0.2, replan_time=0.1,
-                                 auto_blocks=2)
-            self.assertTrue(sim.validate())
-            self.assertEqual(len(sim.events_log), 2)
-            for e in sim.events_log:
-                self.assertIn(e["edge"], sim.graph.blocked)
-
-    def test_noop_event_keeps_plan(self):
-        case = load("medium_night_s11")
-        sim = run_simulation(case, "greedy", events=[{"time": 30, "type": "jam", "edge": 0,
-                                                      "factor": 1.0}], replan_time=0)
-        self.assertAlmostEqual(sim.plans[0]["score"], sim.metrics()["score"], places=6)
+    def test_no_coordinates_uses_zero_heuristic(self):
+        net = RoadNetwork(load("edge_closure_detour"))
+        self.assertFalse(net.has_xy)
+        self.assertTrue(math.isfinite(net.astar(0, len(net.node_ids) - 1)[0]))
 
 
 if __name__ == "__main__":

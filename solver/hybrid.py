@@ -7,14 +7,15 @@ that, but stops in the first local optimum. The hybrid uses both:
 
 1. start:   greedy construction -> descent (local optimum),
 2. explore: SA with random moves (same neighbourhood as hc/sa/tabu),
-3. intensify: every time SA finds a new best solution, a short descent is run
+3. intensify: every time SA finds a new best solution, a short descent (20
+   evaluations) is run
    from it; SA continues from the improved solution (the hot spot is exploited
    immediately, not only at the end),
-4. polish:  the last 30 % of the time budget is a full descent on the best.
+4. polish:  the last 10 % of the time budget is a full descent on the best.
 
-Tuned on two disjoint samples of 80 cases (ls_evals 50/100/150/400, polish
-15/30 %, T0 5/10/20, restarts); differences between variants are ~1 %, the
-chosen setting was best with the 3x time budget.
+Tuned on two disjoint samples of 83 cases of benchmark v2 (T0 1/2, short
+descent 20/50/150 evaluations, polish 10/15/30 %, each component switched
+off in turn); differences between variants are 1-3 %.
 
 Descent (first improvement, random order, don't-look bits) over structured
 neighbourhoods:
@@ -30,7 +31,7 @@ import time
 
 from .decoder import decode
 from .local_search import neighbour
-from .model import DEPOT, SEP
+from .model import SEP
 
 EPS = 1e-9
 
@@ -52,8 +53,6 @@ def _moves_for(prob, perm, pos_of, t, rng, k_near):
         return out
     node = prob.tnode[t]
     near = prob.nearest(node)[:k_near]
-    if kind == DEPOT:
-        near = prob.nearest(0)[:k_near]
     tnode = prob.tnode
     targets = set()
     near_set = set(near)
@@ -150,8 +149,8 @@ def descent(prob, perm, res, rng, deadline, max_evals=10 ** 9, k_near=5):
     return perm, res, evals
 
 
-def sa_local_search(prob, perm, rng, time_limit, t0=10.0, t_end=0.5,
-                    ls_on_best=True, ls_evals=50, polish_share=0.3,
+def sa_local_search(prob, perm, rng, time_limit, t0=1.0, t_end=0.05,
+                    ls_on_best=True, ls_evals=20, polish_share=0.1,
                     start_ls=True, restart_after=None, **_):
     start = time.perf_counter()
     deadline = start + time_limit

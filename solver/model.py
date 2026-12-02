@@ -1,117 +1,90 @@
-"""Problem model shared by all algorithms.
+"""Problem model for benchmark v2 (weighted road graph).
 
-Node 0 is the depot, nodes 1..n are stations (in case order).
-Travel data comes from two matrices: ``km`` (distance budget, score) and
-``tmin`` (travel minutes). In benchmark mode both are Euclidean, exactly like
-``benchmarks/benchmark.py``. In city-graph mode they come from A* on a
-road graph with traffic (see ``graph.py``).
+Matrix indexes: 0..S-1 are stations (case order), S..S+V-1 are the current
+locations of the vans (start nodes, or where a van is when we re-plan).
+Travel minutes / km between them come from A* on the road network.
 
 The search space is a permutation of *tokens*:
-  P  - visit a station with surplus charged scooters (pick up),
-  D  - visit a station with a deficit (drop),
-  C  - visit a station to collect low-battery scooters,
-  DEPOT - optional unloading trip to the depot,
+  P   - visit a station with surplus scooters (pick up),
+  D   - visit a station with a deficit (drop),
   SEP - separator between vans (van k gets the k-th segment; everything after
         the last separator is an unused pool).
-A station gets ceil(amount / (capacity/2)) + 1 tokens of each needed type, so large
-transfers can be split between trips and vans.
+A station gets ceil(amount / (capacity/2)) + 1 tokens of its type, so large
+transfers can be split between trips and vans; constructive heuristics add
+tokens when they need more visits.
+
+Objective (lower is better):
+  W_UNMET * unmet + km_weight * total km + makespan_weight * makespan
+W_UNMET = 1000 makes "all imbalances resolved" (the benchmark's ``complete``)
+the first priority; then the two final metrics of the brief: makespan
+(metric 1) and total distance (metric 2).
 """
 
 import math
 
-P, D, C, DEPOT, SEP = 0, 1, 2, 3, 4
-
-# Objective = benchmark score + MAKESPAN_WEIGHT * makespan (final metric 1).
-# 0.3 * 180 min = 54 < 100 (one unmet scooter): serving demand always comes
-# first, then makespan and distance (final metric 2, already in the score)
-# are traded at 1 min of makespan ~ 0.3 km.
-DEFAULT_MAKESPAN_WEIGHT = 0.3
-TYPE_NAMES = ("P", "D", "C", "DEPOT", "SEP")
-
-
-def euclid(a, b):
-    return math.hypot(a["x_km"] - b["x_km"], a["y_km"] - b["y_km"])
+P, D, SEP = 0, 1, 4
+TYPE_NAMES = {P: "P", D: "D", SEP: "SEP"}
+W_UNMET = 1000.0
+DEFAULT_MAKESPAN_WEIGHT = 1.0
+DEFAULT_KM_WEIGHT = 1.0
 
 
 class Problem:
-    def __init__(self, case, km=None, tmin=None, makespan_weight=DEFAULT_MAKESPAN_WEIGHT,
-                 extra_depot_tokens=None):
+    def __init__(self, case, net, stations=None, vans=None,
+                 makespan_weight=DEFAULT_MAKESPAN_WEIGHT, km_weight=DEFAULT_KM_WEIGHT):
+        """``stations``: current station dicts (default: case); ``vans``:
+        current van states [{node, minutes, km, ready, active}] (default: start)."""
         self.case = case
-        self.depot = case["depot"]
-        self.stations = case["stations"]
-        self.ids = ["depot"] + [s["id"] for s in self.stations]
-        self.points = [self.depot] + self.stations
-        self.n = len(self.points)
-        self.speed = case["speed_kmh"]
-        self.svc = case["service_minutes_per_scooter"]
-        w = case["weights"]
-        self.w_unmet, self.w_unc, self.w_km = w["unmet_target"], w["uncollected"], w["distance_km"]
-        self.makespan_weight = makespan_weight
-        if km is None:
-            km = [[euclid(a, b) for b in self.points] for a in self.points]
-        if tmin is None:
-            tmin = [[d / self.speed * 60 for d in row] for row in km]
-        self.km, self.tmin = km, tmin
-        z = [0]
-        self.avail = z + [s["available"] for s in self.stations]
-        self.target = z + [s["target"] for s in self.stations]
-        self.low = z + [s["low_battery"] for s in self.stations]
-        self.coll = z + [s["collection_required"] for s in self.stations]
-        self.trucks = [(t["id"], t["capacity"], t["max_distance_km"], t["shift_minutes"])
-                       for t in case["trucks"]]
+        self.net = net
+        stations = case["stations"] if stations is None else stations
+        self.stations = stations
+        self.S = len(stations)
+        self.ids = [s["id"] for s in stations]
+        self.trucks = [(t["id"], t["capacity"]) for t in case["trucks"]]
         self.n_vans = len(self.trucks)
-        self._build_tokens(extra_depot_tokens)
+        self.deadline = case["deadline_minutes"]
+        if vans is None:
+            vans = [{"node": net.idx[t["start_node_id"]], "minutes": 0.0, "km": 0.0,
+                     "ready": t.get("initial_load", 0), "active": True} for t in case["trucks"]]
+        self.graph_nodes = [net.idx[s["node_id"]] for s in stations] + [v["node"] for v in vans]
+        self.n = len(self.graph_nodes)
+        self.km, self.tmin = net.matrices(self.graph_nodes)
+        self.starts = [{"pos": self.S + k, "minutes": v["minutes"], "km": v["km"],
+                        "ready": v["ready"], "active": v.get("active", True)}
+                       for k, v in enumerate(vans)]
+        self.avail = [s["available"] for s in stations]
+        self.target = [s["target"] for s in stations]
+        self.w_unmet = W_UNMET
+        self.makespan_weight = makespan_weight
+        self.km_weight = km_weight
+        self._build_tokens()
 
-    def _build_tokens(self, extra_depot_tokens):
-        cap = min((t[1] for t in self.trucks), default=1)
-        chunk = max(1, cap / 2)  # half-capacity chunks: lets trips split freely
+    def _build_tokens(self):
+        cap = min((c for _, c in self.trucks), default=1)
+        chunk = max(1, cap / 2)
         types, nodes = [], []
-
-        def add(kind, node, count):
-            for _ in range(count):
-                types.append(kind)
-                nodes.append(node)
-
-        total_coll = 0
-        for i in range(1, self.n):
-            surplus = self.avail[i] - self.target[i]
-            if surplus > 0:
-                add(P, i, math.ceil(surplus / chunk) + 1)
-            elif surplus < 0:
-                add(D, i, math.ceil(-surplus / chunk) + 1)
-            if self.coll[i] > 0:
-                add(C, i, math.ceil(self.coll[i] / chunk) + 1)
-                total_coll += self.coll[i]
-        if self.n_vans:
-            depots = math.ceil(total_coll / cap) if extra_depot_tokens is None else extra_depot_tokens
-            add(DEPOT, 0, depots)
-            # n_vans separators: segment k -> van k, tokens after the last
-            # separator form an unused pool (lets search drop/restore visits).
-            add(SEP, 0, self.n_vans)
+        for i in range(self.S):
+            diff = self.avail[i] - self.target[i]
+            if diff:
+                kind = P if diff > 0 else D
+                for _ in range(math.ceil(abs(diff) / chunk) + 1):
+                    types.append(kind)
+                    nodes.append(i)
+        for _ in range(self.n_vans):
+            types.append(SEP)
+            nodes.append(-1)
         self.ttype, self.tnode = types, nodes
         self.n_tokens = len(types)
-        self.work_tokens = [t for t in range(self.n_tokens) if types[t] in (P, D, C)]
-        self.depot_tokens = [t for t in range(self.n_tokens) if types[t] == DEPOT]
+        self.work_tokens = [t for t in range(self.n_tokens) if types[t] != SEP]
         self.sep_tokens = [t for t in range(self.n_tokens) if types[t] == SEP]
-        self.task_keys = sorted({(nodes[t], types[t]) for t in self.work_tokens})
 
     def add_token(self, kind, node):
-        """Create an extra visit token (constructive heuristics use it when a
-        station still has work but all its tokens are already scheduled)."""
         t = self.n_tokens
         self.ttype.append(kind)
         self.tnode.append(node)
         self.n_tokens += 1
-        (self.depot_tokens if kind == DEPOT else self.work_tokens).append(t)
+        self.work_tokens.append(t)
         return t
-
-    def nearest(self, node):
-        """Stations sorted by distance from ``node`` (cached)."""
-        cache = self.__dict__.setdefault("_nearest", {})
-        if node not in cache:
-            row = self.km[node]
-            cache[node] = sorted((j for j in range(1, self.n) if j != node), key=row.__getitem__)
-        return cache[node]
 
     def complete(self, perm):
         """Append tokens missing from ``perm`` to the unused pool (end)."""
@@ -120,8 +93,13 @@ class Problem:
         present = set(perm)
         return perm + [t for t in range(self.n_tokens) if t not in present]
 
-    def lower_bound_unmet(self):
-        """Unmet target that no plan can avoid (global supply shortage)."""
-        need = sum(max(0, t - a) for a, t in zip(self.avail[1:], self.target[1:]))
-        surplus = sum(max(0, a - t) for a, t in zip(self.avail[1:], self.target[1:]))
-        return max(0, need - surplus)
+    def nearest(self, node):
+        """Stations sorted by travel km from matrix index ``node`` (cached)."""
+        cache = self.__dict__.setdefault("_nearest", {})
+        if node not in cache:
+            row = self.km[node]
+            cache[node] = sorted((j for j in range(self.S) if j != node), key=row.__getitem__)
+        return cache[node]
+
+    def imbalance(self):
+        return sum(max(0, t - a) for a, t in zip(self.avail, self.target))

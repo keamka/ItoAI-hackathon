@@ -105,11 +105,12 @@ def hill_climbing(prob, perm, rng, time_limit, **_):
     return cur, {"iterations": it}
 
 
-def simulated_annealing(prob, perm, rng, time_limit, t0=10.0, t_end=0.5, **_):
+def simulated_annealing(prob, perm, rng, time_limit, t0=2.0, t_end=0.05, **_):
     """SA with geometric cooling driven by elapsed time (Metropolis rule).
 
-    Objective units: 1 = 1 km, 100 = one unmet scooter. T0=10 accepts losing
-    ~7 km of detours early on (p=0.5), an unserved scooter almost never.
+    Objective units: 1 = 1 km or 1 minute of makespan, 1000 = one unmet
+    scooter. T0=2 accepts ~1.4 km/min of worsening early on with p=0.5;
+    tuned on benchmark v2 (T0 0.5/2/5/10).
     """
     cur = perm
     cur_r = decode(prob, cur)
