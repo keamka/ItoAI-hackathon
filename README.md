@@ -1,184 +1,240 @@
-# Smart rebalancing and routing of shared scooters — решатель
+# Scooter Rebalancing & Routing
 
-Python 3.10+, только стандартная библиотека. Все команды — из папки `hackathon/`.
+A pure-Python solver for the **shared-scooter rebalancing and routing** benchmark.
+It uses hybrid genetic search to assign and order van stops, then finds explicit
+road paths that respect scheduled closures. The `benchmarks_v2/` suite contains
+1,000 scenarios; route plans and reports are generated locally.
 
-```bash
-python solve.py benchmarks/cases/hard_night_s11.json                   # SA + LS: план, маршрутные листы, 2 метрики
-python run_benchmark.py                                                # 1000 сценариев × все алгоритмы (~20 мин, 8 ядер)
-python run_benchmark.py --algos sa sa_ls --step 10 --time-scale 0.5    # быстрый прогон
-python run_benchmark.py --algos sa_ls --makespan-weight 1              # другой компромисс makespan / км
-python -m solver.simulate benchmarks/cases/medium_evening_s22.json --blocks 2 \
-       --output results/simulations/medium_evening_s22.json            # граф + пробки + перекрытия
-python -m unittest discover -s tests -v                                # тесты
+## Problem
+
+A city is a weighted directed road graph. 150–200 scooters are spread over
+parking stations; 2–5 vans with capacity 10 start empty. Every station has a
+current stock and a target stock. The solver must:
+
+- move scooters so that every station reaches its target;
+- never exceed van capacity;
+- minimise total distance (primary) and makespan (secondary);
+- produce a visit order for every van and explicit paths that respect road
+  closures.
+
+The task description is in [`brief.text`](./brief.text); the agreed evaluation
+rules are in [`uniform_rules_for_everyone.txt`](./uniform_rules_for_everyone.txt).
+See the [benchmark guide](./benchmarks_v2/README.md) for the input and output
+formats.
+
+## Repository layout
+
+```
+brief.text                      task statement
+uniform_rules_for_everyone.txt  agreed evaluation rules
+requirements.txt                no third-party runtime dependencies
+benchmarks_v2/
+  benchmark.py                  graph, evaluator, greedy baseline, CLI
+  bayesian_search.py            Gaussian-process search over solver parameters
+  generate.py                   reproducible case generator
+  genetic_solver.py             hybrid genetic search (pure Python)
+  path_planner.py               time-dependent explicit path planner
+  make_baseline.py              explicit-path greedy baseline builder
+  test_benchmark.py             evaluator/generator tests
+  test_path_planner.py          explicit path planner tests
+  test_genetic_solver.py        genetic solver feasibility tests
+  test_tune_solver.py           tuning and holdout tests
+  cases/                        1000 benchmark inputs
+  reference/                    9 reference solutions
+  results/                      generated locally; not checked in
+  scooter_solver.py             the solver + parallel batch runner
+  tune_solver.py                Bayesian hyperparameter search
 ```
 
-Каждое решение бенчмарка проверяет официальный оценщик `benchmarks/benchmark.py evaluate`.
-За все прогоны ни одного недопустимого решения (0 из 16 650).
+## Install
 
-## Условия (обновлённые слайды Week 14) и как мы их учитываем
+Python 3.10 or later is required. There are no third-party dependencies.
 
-| Условие | Как учтено |
+```bash
+python3 --version   # 3.10+
+```
+
+## Run the solver (main table, explicit `edge_ids`)
+
+```bash
+cd benchmarks_v2
+python3 make_baseline.py --cases cases --output results/baseline_explicit.csv
+python3 scooter_solver.py \
+  --cases cases \
+  --output results/ours \
+  --time-limit 4 \
+  --restarts 8 \
+  --workers 10 \
+  --paths explicit \
+  --route-sheets
+```
+
+- `--paths explicit` — main-table mode: every leg gets an explicit `edge_ids`
+  list, including `[]` when the stop is already at the van's current node.
+- `--paths auto` — auxiliary stops-only mode: the evaluator chooses paths.
+  Use a separate output directory, such as `--output results/stops_only`.
+- `--time-limit` — budget of one genetic-search restart, in seconds.
+- `--restarts` — independent starts for each chunk size (default 8); the best
+  plan is kept. If none succeeds, the solver retries using smaller chunks.
+- `--limit` — optional smoke check on the first *N* cases. Use a separate
+  directory, such as `--limit 4 --output results/smoke`, to keep the full run intact.
+- `--workers` — number of parallel worker processes.
+- `--route-sheets` — also store the evaluator replay (paths, loads, stops).
+
+Outputs:
+
+| File | Content |
 |---|---|
-| Алгоритмы из курса; не из курса — «очень ограниченно» | Основной метод — SA + локальный поиск (6, 5). Кратчайшие пути — только A* (6), Dijkstra удалён. Вне курса — см. раздел ниже |
-| Фургон вместимостью 10, **изначально пуст** | Фургоны стартуют пустыми из депо, забирать из депо нельзя (бенчмарк, декодер, симуляция). В общем бенчмарке вместимость 8/12/16 — корпус общий для команд, не меняем |
-| **Итоговая метрика 1** — время самого долгого фургона | `makespan` в целевой функции (вес 0,3) и первой колонкой во всех таблицах |
-| **Итоговая метрика 2** — суммарный пробег всех фургонов | `km` (входит в score бенчмарка) — вторая колонка |
-| Все дисбалансы устранены | Приоритет в целевой функции; колонка `resolved` — число сценариев, где устранено всё, что позволяет общий запас |
-| Перекрытие дорог в реальном времени | Симуляция: A* пересчитывает только пути через перекрытую дорогу, затем SA + LS перепланирует остаток |
+| `results/ours/<case_id>.json` | solution in the official `{"routes": [...]}` format |
+| `results/ours/metrics.csv` | per-case distance, makespan, coverage, method, path mode |
+| `results/ours/summary.json` | aggregate metrics by difficulty |
+| `results/ours/report.md` | human-readable report |
+| `results/ours/route_sheets/<case_id>.json` | evaluated route sheets |
 
-**Целевая функция:** `100·недостача + 50·несобранные + км + 0,3·makespan`.
-`0,3 × 180 мин = 54 < 100`, поэтому обслуживание самоката всегда важнее времени;
-дальше 1 минута makespan обменивается на 0,3 км. Вес выбран по сетке (ниже).
+## Tune the genetic search
 
-### Что используется вне курса (ограниченно)
+```bash
+cd benchmarks_v2
+python3 tune_solver.py --trials 10 --case-budget 8 --cases-per-group 1 --workers 10
+```
 
-- **Декодер** перестановка → план — кодирование задачи (косвенное представление, лекция 10), не отдельный алгоритм.
-- **Random keys в PSO** — способ применить PSO (лекция 11) к перестановкам; PSO только для сравнения.
-- **Don't-look bits** в спуске — ускорение локального поиска, не меняет его результат по смыслу
-  (локальный оптимум подтверждается полным проходом).
-- **Кэш путей и контрольные точки декодера** — инженерные ускорения.
+The tuner searches 81 possible combinations of population size, iterations
+without improvement, crossover probability, and restart count. It measures
+the default and three spread-out configurations first. Then a Gaussian process
+uses the measured results to pick each next configuration by expected
+improvement, rather than evaluating the entire space. All settings share
+the same nominal search budget per case and chunking. The tuning and
+holdout samples are disjoint and stratified by difficulty and time of day
+(12 cases each at the default sample size, excluding the control cases).
+Each plan is scored using the official evaluator with explicit `edge_ids`:
+completeness first, then mean distance, then mean makespan. The tuning winner
+replaces the recommended defaults only if it is complete and also improves on
+them on the holdout.
 
-## Структура
+The generated report `results/tuning_bayesian.json` includes the order of tested
+settings, per-case scores, and a command that writes a separate batch to
+`results/tuned/`. Tuning does not change the default settings or overwrite
+benchmark plans. To tune at the main run's nominal search budget, use
+`--case-budget 32`.
 
-| Файл | Что внутри | Лекция |
-|---|---|---|
-| [solver/model.py](<solver/model.py>) | модель, матрицы, кодирование «токенами», вес makespan | — |
-| [solver/decoder.py](<solver/decoder.py>) | перестановка → допустимый план, инкрементальное декодирование | 10 |
-| [solver/construct.py](<solver/construct.py>) | жадное построение + стохастическая версия для ACO | 5 |
-| [solver/hybrid.py](<solver/hybrid.py>) | **SA + локальный поиск** (`sa_ls`), спуск, абляция `ls` | 5, 6 |
-| [solver/local_search.py](<solver/local_search.py>) | hill climbing, SA, табу; случайные ходы swap / insert / or-opt / 2-opt / geo-insert | 5, 6 |
-| [solver/population.py](<solver/population.py>) | GA (PMX + турнир + элитизм), ACO (Max-Min AS), PSO | 9–11 |
-| [solver/graph.py](<solver/graph.py>) | граф города, пробки, A*, кэш путей, block / unblock / jam | 6 |
-| [solver/simulate.py](<solver/simulate.py>) | симуляция смены, перекрытия, перепланирование, JSON-лог | — |
-| [solve.py](<solve.py>), [run_benchmark.py](<run_benchmark.py>) | CLI одного сценария и прогон корпуса | — |
-| [tests/test_solver.py](<tests/test_solver.py>) | допустимость, эталоны, декодер, спуск, PMX, A*, кэш, симуляция | — |
+## Run the auxiliary stops-only benchmark
 
-## Методология
+Generate the automatic-path baseline first. Keep both the solutions and
+comparison separate from the explicit-path run.
 
-**Задача** — маршрутизация с погрузкой/выгрузкой (1-commodity pickup & delivery VRP)
-с выбором визитов: на hard бюджета смены на всё не хватает.
+```bash
+cd benchmarks_v2
+python3 benchmark.py run --cases cases --output results/baseline.csv
+python3 scooter_solver.py --cases cases --paths auto --output results/stops_only \
+  --workers 10 --route-sheets
+```
 
-**Кодирование.** Решение — перестановка токенов `P` (забрать избыток), `D` (довезти),
-`C` (собрать разряженные), `DEPOT` (разгрузка), `SEP` (граница фургонов; после последнего —
-резерв неиспользуемых визитов). **Декодер** сам выбирает количества
-(выгрузить `min(груз, дефицит)`, забрать с учётом дефицита дальше по маршруту, собрать на `C`),
-пропускает визиты, после которых фургон не успевает вернуться, — **любая перестановка
-даёт допустимый план**. Фургоны до первой изменённой позиции берутся из контрольных точек.
+## Evaluate one case
 
-### Основной алгоритм: SA + локальный поиск (`sa_ls`)
+```bash
+cd benchmarks_v2
+python3 benchmark.py evaluate \
+  cases/edge_closure_detour.json \
+  results/ours/edge_closure_detour.json
+```
 
-Отжиг хорошо **исследует** (принимает ухудшения и выходит из локальных оптимумов), но
-улучшает решение только случайными ходами — до дна найденной «ямы» он доходит плохо.
-Систематический спуск, наоборот, быстро **доводит** решение до локального оптимума, но
-в нём и застревает. Гибрид:
+## Tests
 
-1. **старт:** жадное построение → спуск до локального оптимума (≤ 25 % времени);
-2. **исследование:** SA с теми же случайными ходами, что у `sa` (Метрополис, T0 = 10 → 0,5);
-3. **интенсификация:** каждый раз, когда SA находит новый рекорд, запускается короткий спуск
-   (≤ 50 оценок), и SA продолжает уже с улучшенного решения;
-4. **полировка:** последние 30 % времени — полный спуск от лучшего решения.
+```bash
+cd benchmarks_v2
+python3 -m unittest discover -s . -p 'test_*.py' -v
+```
 
-**Спуск** (first improvement, случайный порядок) по структурированным окрестностям:
-перенос визита к одной из 5 ближайших станций (до/после), в резерв или из него;
-сдвиг границы между фургонами на 1–3 позиции (перебалансировка — то, что снижает
-makespan); 2-opt коротких окон внутри маршрута. Don't-look bits: токен, у которого
-улучшений не нашлось, пропускается, пока не изменится его маршрут или соседние станции.
+## Approach
 
-Параметры подобраны на двух непересекающихся выборках по 80 сценариев (лимит спуска
-50/100/150/400, доля полировки 15/30 %, T0 5/10/20, рестарты); варианты различаются ~1 %.
+The problem is modelled as a **single-commodity pickup-and-delivery CVRP**:
 
-**Остальные методы** (для сравнения): `greedy` (портфель из 6 правил «ценность на минуту/км»),
-`hc`, `sa`, `tabu` (30 соседей, табу 7–15 шагов, аспирация), `ls` — абляция: только спуск
-с рестартами от возмущённого оптимума, `ga` (популяция 30, турнир 3, PMX, элитизм 2),
-`aco` (Max-Min AS), `pso` (20 частиц, random keys).
+- each station contributes a fixed net demand `available - target`;
+- surplus is fully picked up, deficit is fully dropped;
+- balances larger than the van capacity are split into the minimum number of
+  near-equal chunks (`12 → 6+6`, `23 → 8+8+7`); if no plan is found, the
+  search retries with chunks of at most 5 to unblock otherwise infeasible orderings;
+- each van is an open route that starts at its own node and ends with load 0;
+- a **trip** is a zero-sum group of chunks whose running load stays in
+  `[0, 10]`; a route is a sequence of trips, so every individual is feasible by
+  construction.
 
-Время поиска на сценарий: 0,3 с easy / 1 с medium / 2 с hard (`--time-scale` меняет).
+The solver is a **hybrid genetic search written from scratch in pure Python**
+(no routing library):
 
-**Граф города и пробки.** Сетка перекрёстков (0,5 км для easy, 1 км для остальных),
-каждая 4-я улица — проспект 50 км/ч, остальные 30 км/ч, ~8 % отрезков удалены без
-потери связности. Коэффициент пробок ≥ 1 по периоду: утро/вечер — центр и проспекты,
-день — деловой центр, ночь — свободно. Матрицы времени и км — **A*** по каждой паре точек
-с допустимой эвристикой `расстояние / 50 км/ч`; результаты кэшируются вместе со списком
-дорог пути.
+1. **Build initial plans.** Floyd–Warshall computes static fastest-path costs.
+   The solver builds balanced trips and inserts each where it adds the least
+   distance.
+2. **Evolve and improve.** Tournament selection chooses parents. The search
+   copies a parent or combines parts of two plans and reinserts missing chunks.
+   It mutates the resulting plan, then uses local search to reverse, move, or
+   swap stops and transfer balanced groups between vans. It checks feasibility
+   and uses similarity-aware replacement to keep the population varied.
+3. **Keep the best stop plan.** Each restart builds a new population. The
+   defaults are up to 16 individuals, eight restarts of four seconds each
+   (nominal budget), and an early stop after 300 attempts without improvement.
 
-**Перекрытие дороги в реальном времени** (`block`, также `unblock`, `jam`):
-1. Фиксируется состояние фургонов: на ребре — доезжает до узла, обслуживание — завершается.
-2. Дорога получает вес ∞; **A* пересчитывает только пары, чей путь шёл через неё**
-   (на hard ~200–500 пар из ~2 100, лог `astar_recomputed_pairs`). Пробка (`jam`) — так же;
-   открытие дороги сбрасывает кэш.
-3. `repair` — тот же порядок задач с новыми путями; `replan` — SA + LS 0,5 с от плана
-   repair. Выполняется лучший. Перепланирование занимает 0,4–1,1 с.
-4. Итог проверяется повторным проигрышем: вместимость, запасы, км, смена, возврат в депо.
+The search estimates distance and makespan using the static costs.
+For the final comparison the official evaluator measures the actual routes:
+distance is the primary objective and makespan breaks ties.
 
-## Результаты (1000 сценариев, seed 1, 8 ядер)
+For the main table, `path_planner.py` turns each stop sequence into explicit
+paths. It uses a **time-dependent Dijkstra**: an edge may be entered only
+strictly before its scheduled closure minute. This matters because an edge later
+in a path can close before the van reaches it. The planner returns the exact
+edge sequence, and the official evaluator verifies connectivity, entry times and
+closure safety for every leg.
 
-Полные таблицы: [all_algorithms.md](<results/all_algorithms.md>), по сценариям —
-[all_algorithms.csv](<results/all_algorithms.csv>). Средние по сценариям, меньше — лучше.
-`resolved` — сценарии, где устранены все дисбалансы, которые позволяет общий запас.
+Greedy is used if the genetic search finds no complete plan or if the complete
+greedy plan is better under the same evaluation mode. The main table never
+falls back to automatic paths.
 
-| Метод | resolved из 1000 | **метрика 1: makespan, мин** | **метрика 2: км** | недостача | несобрано | score | лучше / равно / хуже базы |
-|---|---:|---:|---:|---:|---:|---:|---|
-| baseline greedy | 348 | 138,5 | 181,0 | 36,09 | 17,06 | 4642,9 | — |
-| greedy | 498 | 132,6 | 135,0 | 14,65 | 17,62 | 2481,0 | 935 / 8 / 57 |
-| hc | **752** | 112,1 | 128,2 | 12,64 | 15,57 | 2171,2 | 992 / 8 / 0 |
-| sa | 743 | 112,2 | 132,9 | 12,74 | 15,65 | 2189,4 | 992 / 8 / 0 |
-| tabu | 740 | 112,4 | 128,1 | **12,62** | 15,52 | 2165,7 | 992 / 8 / 0 |
-| ls (абляция) | 647 | 121,3 | **123,2** | 12,98 | **15,06** | 2174,7 | 985 / 8 / 7 |
-| **sa_ls** | 731 | 115,1 | 129,3 | 12,73 | 15,25 | **2164,6** | 992 / 8 / 0 |
-| ga | 674 | 118,8 | 137,0 | 13,27 | 16,50 | 2289,1 | 992 / 8 / 0 |
-| aco | 667 | 130,6 | 139,1 | 13,65 | 17,64 | 2386,3 | 992 / 8 / 0 |
-| pso | 538 | 124,6 | 133,6 | 14,33 | 17,31 | 2432,2 | 975 / 8 / 17 |
+## Evaluation rules
 
-По уровням (score / makespan / км): easy — все метаэвристики устраняют всё
-(331 из 331), км ≈ 22; medium — `sa_ls` 329,7 (лучший) против `sa` 347,9;
-hard — `sa_ls` 6204,3 и `tabu` 6206,4 против `sa` 6261,5 и базы 12469,2.
+- Main table: explicit `edge_ids` on every leg. Solver and greedy baseline are
+  evaluated in the same mode.
+- `greedy` is a baseline heuristic. It builds complete feasible plans on the
+  published set, but it does not guarantee minimum distance or an optimal visit
+  order. The comparison shows improvement over the baseline, not optimality.
+- Completeness is checked before metrics: all plans must reach the targets,
+  serve every stop, respect capacity and finish empty.
+- Distance is primary; makespan is secondary. The rules define no single
+  combined score.
+- A static explicit-path run proves that the submitted paths never enter a
+  closed road. It does **not** prove that the algorithm received a closure event
+  during execution and replanned. The benchmark has no interface for injecting
+  an event into a team's algorithm mid-run, so static results and a dynamic
+  replanning demo are reported separately.
 
-**SA + LS против SA и LS по отдельности** — гибрид лучше обеих частей:
+## Results (1000 cases, explicit `edge_ids`)
 
-| Прогон | sa | ls | tabu | **sa_ls** |
-|---|---:|---:|---:|---:|
-| 1000 сценариев, обычный бюджет | 2189,4 | 2174,7 | 2165,7 | **2164,6** |
-| 100 сценариев × seed 1, 2, 3 (среднее ± ст. откл.) | 2365 ± 16 | 2351 ± 16 | **2336 ± 6** | 2341 ± 12 |
-| 250 сценариев, бюджет ×3 ([budget_x3.md](<results/budget_x3.md>)) | 2243,2 | 2209,5 | 2216,7 | **2204,8** |
-| resolved при бюджете ×3 (из 250) | 192 | 174 | 195 | **200** |
+| Metric | greedy (explicit) | solver (explicit) | improvement |
+|---|---:|---:|---:|
+| distance_km | 101.16 | **26.95** | **73.4% less** |
+| makespan_minutes | 65.63 | **42.46** | **35.3% less** |
+| complete | 1000/1000 | **1000/1000** | — |
 
-**Выбор веса makespan** (`sa_ls`, 1000 сценариев, [results/sweep](<results/sweep>)):
+By difficulty:
 
-| Вес | makespan, мин | км | score | easy: makespan / км |
-|---|---:|---:|---:|---|
-| 0,01 (раньше) | 126,9 | **127,9** | 2168,5 | 67,4 / 20,9 |
-| **0,3** | 115,1 | 129,3 | **2164,6** | 43,8 / 22,2 |
-| 1 | 111,9 | 131,0 | 2178,6 | 42,6 / 22,9 |
-| 3 | **110,4** | 132,2 | 2175,4 | 42,8 / 23,2 |
+| Difficulty | Cases | Distance gain | Makespan gain |
+|---|---:|---:|---:|
+| easy | 331 | 50.6% | 25.1% |
+| medium | 330 | 68.6% | 41.3% |
+| hard | 330 | 76.9% | 34.3% |
+| edge | 9 | 0.0% | 0.0% |
 
-Вес 0,3 — «колено»: makespan −9 % (на easy −35 %) ценой +1 % км, обслуживание не ухудшается;
-дальше makespan почти не падает, а км растут. Метрики конфликтуют: закончить раньше =
-распределить работу по фургонам = больше пробега.
+All 1,000 saved plans passed independent replay with the official evaluator.
+All 25,231 stops carry `edge_ids`, including 1,004 empty legs. The genetic
+solver supplied 999 plans; greedy was selected once for a lower makespan at
+equal distance. Distance is never worse than the explicit greedy baseline.
+On 105 cases makespan is higher, but the distance is lower and the deadline
+is still met.
 
-**Выводы.**
-- Основной метод — `sa_ls`: лучший средний score на всём корпусе и при увеличенном бюджете,
-  лучше `sa` на 1,1 % (medium −5 %, hard −0,9 %), лучше `ls` и `sa` по отдельности.
-  С `tabu` и `hc` разница в пределах разброса по seed — честно: это ничья.
-- Гибрид сильнее выигрывает при большем времени (×3: −1,7 % к SA, +8 resolved), потому что
-  полный спуск на hard сходится за 2–17 с (2 с бюджета ему не хватает).
-- Относительно базы: score в 2,1 раза ниже, makespan 138,5 → 115,1 мин (−17 %),
-  пробег 181,0 → 129,3 км (−29 %), устранено всё в 731 сценарии против 348.
-- На hard фургоны упираются в смену (makespan ≈ 176 из 180) — там важно число обслуженных,
-  а не время. В hard/daytime недостача 128 недостижима по условию.
+The `edge_closure_detour` case reproduces **4.9 km / 8 min** with explicit
+paths. The results above are from a recorded run; reproduce the evaluation
+with the main-table commands. Exact scores may vary with the search time
+available on your machine.
 
-## Плюсы и минусы
+## License
 
-- \+ Любое решение допустимо по построению; все алгоритмы взаимозаменяемы и сравниваются честно.
-- \+ Обе итоговые метрики оптимизируются явно, компромисс настраивается одним параметром.
-- \+ Перекрытие дороги пересчитывает только затронутые пути (A* + кэш), перепланирование < 1,1 с.
-- − Количества выбирает жадное правило декодера: часть хороших планов недостижима.
-- − Бенчмарк исполняет фургоны последовательно; в симуляции — параллельно (корректно:
-  выгрузка не создаёт избытка, погрузка — дефицита).
-- − Начальные матрицы A* для hard ~2,6 с (≈2 100 пар); пробки постоянны внутри периода.
-- − Чистый Python: 3–8 тыс. оценок в секунду; при бюджете 2 с разница методов ~1 %.
-
-## Дальше
-
-ALNS (destroy/repair) поверх `sa_ls`; меметический GA (GA + тот же спуск); парето-фронт
-makespan × км вместо одного веса; пробки, меняющиеся во времени внутри смены; корпус
-с вместимостью 10, как в брифе; визуализация лога `results/simulations/*.json`.
+MIT — see [`LICENSE`](./LICENSE).

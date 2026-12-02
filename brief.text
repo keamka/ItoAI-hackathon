@@ -1,0 +1,51 @@
+Brief
+´ Topic: Smart rebalancing and routing of shared scooters
+´ Hypothetical industry partner: An operator of an urban electric scooter-sharing
+service (similar to Whoosh, Urent, or Yandex Go).
+´ Problem: During the working day (not weekend) scooters are used by clients
+and left in different locations:
+´ In the Morning (7-10 AM) people travel from their homes to public transport or directly to their final destinations (from Residential areas to Transport hubs, Universities)
+´ During Daytime (10 AM – 5 PM) demand shifts toward the city center and areas with
+high business or tourist activity (Business centers and office clusters; Shopping malls and food court areas; Parks, waterfronts, and pedestrian streets)
+´ In the Evening (5–10 PM) the flow of people reverses direction, with the addition of evening leisure activities (from Metro stations and transit stops to Residential areas or
+Streets with bars, restaurants, and cinemas or Embankments and parks)
+´ During the Night (10 PM – 7 AM) — Collection, charging, and preparation for the
+morning. Demand is lowest during the night, and public transport is not operating and
+people use for different directions. The bulk of the rebalancing till morning
+
+The operator needs to transport scooters between locations using vans to
+ensure a balanced distribution. There are 150-200 scooters and 2-5 vans.
+Each van has a capacity of 10 scooters, but initially empty. Scooter battery
+lives for 20–50 km (40–75 minutes). The average scooter rental is 10-12
+minutes
+´ Vans are located on the city map, no rural areas. The city map should be
+represented by weighted graph - travel time
+´ Rebalancing should happen before the next time slot (Morning, Daytime
+Evening, Night)
+´ The map weights is varying during the day because of traffic. Moreover, the
+prototype should allow to block some roads by simulation of events like car
+accidents, road repairs, etc.
+
+ You are expected to develop a system with the next functionality:
+1. Determine which zones each van should visit and how many scooters to pick up
+or drop off at each location, such that:
+2. 3. ´ All imbalances are resolved
+´ The total distance traveled by all vans is minimized
+´ The capacity of the vans is not exceeded
+For each van, construct an optimal route (the order of visiting designated zones)
+and a path between zones along the city graph, taking into account traffic
+jams.
+While the van is following the route, information is received that one of the roads
+is blocked (due to an car accident/road repairs). The system must be able to
+promptly re-plan the route.
+
+ For each benchmark a system should have the following results:
+1. 2. An allocation plan (which van is assigned to which zones)
+A route sheet for each van (the sequence of zones and the paths between
+them, including travel times)
+3. A final metric 1: the total time to complete all tasks (the maximum time taken
+among all the vans)
+4. A final metric 2: The total distance traveled by all vans
+´ Do not forget to add blocking of roads in real-time
+´ The results to be added to presentation
+´ Simulation of work also should be demonstrated

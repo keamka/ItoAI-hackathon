@@ -1,0 +1,3 @@
+# No third-party runtime dependencies.
+# The solver is written from scratch in pure Python and uses only the
+# standard library (see benchmarks_v2/genetic_solver.py).
