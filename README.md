@@ -235,13 +235,6 @@ paths. The results above are from a recorded run; reproduce the evaluation
 with the main-table commands. Exact scores may vary with the search time
 available on your machine.
 
-## Earlier implementation
-
-The earlier simulated-annealing solver on `main` uses a different benchmark
-protocol. Its [original README](https://github.com/keamka/ItoAI-hackathon/blob/7acf89ab9ccbfa6d11bae7bbd6714133ef71c5a8/README.md)
-describes that implementation. Do not mix its results with the
-`benchmarks_v2` tables.
-
 ## License
 
 MIT — see [`LICENSE`](./LICENSE).
