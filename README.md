@@ -1,8 +1,9 @@
 # Scooter Rebalancing & Routing
 
-Solution for the **smart rebalancing and routing of shared scooters** benchmark.
-The repository contains the benchmark suite, the solver, and the produced
-solutions for all 1000 cases.
+A pure-Python solver for the **shared-scooter rebalancing and routing** benchmark.
+It uses hybrid genetic search to assign and order van stops, then finds explicit
+road paths that respect scheduled closures. The `benchmarks_v2/` suite contains
+1,000 scenarios; route plans and reports are generated locally.
 
 ## Problem
 
@@ -17,8 +18,9 @@ current stock and a target stock. The solver must:
   closures.
 
 The task description is in [`brief.text`](./brief.text); the agreed evaluation
-rules are in
-[`uniform_rules_for_everyone.txt`](./uniform_rules_for_everyone.txt).
+rules are in [`uniform_rules_for_everyone.txt`](./uniform_rules_for_everyone.txt).
+See the [benchmark guide](./benchmarks_v2/README.md) for the input and output
+formats.
 
 ## Repository layout
 
@@ -28,6 +30,7 @@ uniform_rules_for_everyone.txt  agreed evaluation rules
 requirements.txt                no third-party runtime dependencies
 benchmarks_v2/
   benchmark.py                  graph, evaluator, greedy baseline, CLI
+  bayesian_search.py            Gaussian-process search over solver parameters
   generate.py                   reproducible case generator
   genetic_solver.py             hybrid genetic search (pure Python)
   path_planner.py               time-dependent explicit path planner
@@ -35,19 +38,17 @@ benchmarks_v2/
   test_benchmark.py             evaluator/generator tests
   test_path_planner.py          explicit path planner tests
   test_genetic_solver.py        genetic solver feasibility tests
+  test_tune_solver.py           tuning and holdout tests
   cases/                        1000 benchmark inputs
   reference/                    9 reference solutions
-  results/baseline.csv          official auto-path greedy / no-op baselines
-  results/baseline_explicit.csv explicit-path greedy baseline
-  results/ours/                 main explicit-path solutions, metrics, report
-  results/stops_only/           auxiliary auto-path table
+  results/                      generated locally; not checked in
   scooter_solver.py             the solver + parallel batch runner
   tune_solver.py                Bayesian hyperparameter search
 ```
 
 ## Install
 
-No installation is required: the solver uses only the Python standard library.
+Python 3.10 or later is required. There are no third-party dependencies.
 
 ```bash
 python3 --version   # 3.10+
@@ -57,6 +58,7 @@ python3 --version   # 3.10+
 
 ```bash
 cd benchmarks_v2
+python3 make_baseline.py --cases cases --output results/baseline_explicit.csv
 python3 scooter_solver.py \
   --cases cases \
   --output results/ours \
@@ -70,8 +72,12 @@ python3 scooter_solver.py \
 - `--paths explicit` — main-table mode: every leg gets an explicit `edge_ids`
   list, including `[]` when the stop is already at the van's current node.
 - `--paths auto` — auxiliary stops-only mode: the evaluator chooses paths.
+  Use a separate output directory, such as `--output results/stops_only`.
 - `--time-limit` — budget of one genetic-search restart, in seconds.
-- `--restarts` — independent restarts per chunking (default 8); the best plan is kept.
+- `--restarts` — independent starts for each chunk size (default 8); the best
+  plan is kept. If none succeeds, the solver retries using smaller chunks.
+- `--limit` — optional smoke check on the first *N* cases. Use a separate
+  directory, such as `--limit 4 --output results/smoke`, to keep the full run intact.
 - `--workers` — number of parallel worker processes.
 - `--route-sheets` — also store the evaluator replay (paths, loads, stops).
 
@@ -105,23 +111,22 @@ completeness first, then mean distance, then mean makespan. The tuning winner
 replaces the recommended defaults only if it is complete and also improves on
 them on the holdout.
 
-The report `results/tuning_bayesian.json` includes the order of tested settings,
-per-case scores and a command that
-writes a separate batch to `results/tuned/`. Tuning does not change the default
-settings or overwrite benchmark plans. For settings at the main run's budget,
-repeat tuning with `--case-budget 32`.
+The generated report `results/tuning_bayesian.json` includes the order of tested
+settings, per-case scores, and a command that writes a separate batch to
+`results/tuned/`. Tuning does not change the default settings or overwrite
+benchmark plans. To tune at the main run's nominal search budget, use
+`--case-budget 32`.
 
-## Build the explicit greedy baseline
+## Run the auxiliary stops-only benchmark
 
-The published `results/baseline.csv` uses the evaluator's automatic paths, so it
-belongs to the auxiliary table. For a fair main-table comparison, build the
-greedy plan with the same explicit-path mode:
+Generate the automatic-path baseline first. Keep both the solutions and
+comparison separate from the explicit-path run.
 
 ```bash
 cd benchmarks_v2
-python3 make_baseline.py \
-  --cases cases \
-  --output results/baseline_explicit.csv
+python3 benchmark.py run --cases cases --output results/baseline.csv
+python3 scooter_solver.py --cases cases --paths auto --output results/stops_only \
+  --workers 10 --route-sheets
 ```
 
 ## Evaluate one case
@@ -157,18 +162,19 @@ The problem is modelled as a **single-commodity pickup-and-delivery CVRP**:
 The solver is a **hybrid genetic search written from scratch in pure Python**
 (no routing library):
 
-- population initialised by randomised trip construction and cheapest-insertion;
-- route crossover combines whole van routes from two parents and repairs the
-  uncovered chunks;
-- mutation adds ruin-and-recreate (removing and rebuilding selected trips) and
-  trip relocation;
-- education is a local search with intra-route 2-opt/or-opt/swap, inter-route
-  trip relocation, trip swap and pickup/drop re-pairing;
-- tournament selection with diversity-aware replacement keeps the population
-  varied;
-- several independent restarts per case; the best plan wins.
+1. **Build initial plans.** Floyd–Warshall computes static fastest-path costs.
+   The solver builds balanced trips and inserts each where it adds the least
+   distance.
+2. **Evolve and improve.** Tournament selection chooses parents. The search
+   copies a parent or combines parts of two plans and reinserts missing chunks.
+   It mutates the resulting plan, then uses local search to reverse, move, or
+   swap stops and transfer balanced groups between vans. It checks feasibility
+   and uses similarity-aware replacement to keep the population varied.
+3. **Keep the best stop plan.** Each restart builds a new population. The
+   defaults are up to 16 individuals, eight restarts of four seconds each
+   (nominal budget), and an early stop after 300 attempts without improvement.
 
-The search estimates distance and makespan using static fastest-path costs.
+The search estimates distance and makespan using the static costs.
 For the final comparison the official evaluator measures the actual routes:
 distance is the primary objective and makespan breaks ties.
 
@@ -178,10 +184,6 @@ strictly before its scheduled closure minute. This matters because an edge later
 in a path can close before the van reaches it. The planner returns the exact
 edge sequence, and the official evaluator verifies connectivity, entry times and
 closure safety for every leg.
-
-The auxiliary stops-only table (`results/stops_only/`) is the same solver run
-with `--paths auto`. It measures stop plans together with the evaluator's router
-and is not mixed with the main table.
 
 Greedy is used if the genetic search finds no complete plan or if the complete
 greedy plan is better under the same evaluation mode. The main table never
@@ -228,11 +230,17 @@ equal distance. Distance is never worse than the explicit greedy baseline.
 On 105 cases makespan is higher, but the distance is lower and the deadline
 is still met.
 
-The `edge_closure_detour` reference case reproduces **4.9 km / 8 min** with
-explicit paths. Full details are in
-[`benchmarks_v2/results/ours/report.md`](./benchmarks_v2/results/ours/report.md);
-the auxiliary auto-path table is in
-[`benchmarks_v2/results/stops_only/report.md`](./benchmarks_v2/results/stops_only/report.md).
+The `edge_closure_detour` case reproduces **4.9 km / 8 min** with explicit
+paths. The results above are from a recorded run; reproduce the evaluation
+with the main-table commands. Exact scores may vary with the search time
+available on your machine.
+
+## Earlier implementation
+
+The earlier simulated-annealing solver on `main` uses a different benchmark
+protocol. Its [original README](https://github.com/keamka/ItoAI-hackathon/blob/7acf89ab9ccbfa6d11bae7bbd6714133ef71c5a8/README.md)
+describes that implementation. Do not mix its results with the
+`benchmarks_v2` tables.
 
 ## License
 

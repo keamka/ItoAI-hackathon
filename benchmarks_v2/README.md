@@ -1,78 +1,90 @@
-# Бенчмарки перераспределения самокатов — версия 2
+# Scooter Rebalancing Benchmark, Version 2
 
-В архиве 1 000 синтетических будних сценариев. Во всех **150–200 самокатов**, **2–5 фургонов вместимостью 10**, на старте фургоны пустые. Каждый город задан взвешенным графом дорог. Ехать можно только по рёбрам. Каждое ребро имеет длину в километрах и отдельное время проезда для утра, дня, вечера и ночи.
+The suite contains 1,000 synthetic weekday scenarios. Vans start empty and
+can carry up to 10 scooters. They travel on a directed road graph; each edge
+has a distance and a travel time for morning, daytime, evening, and night.
+Loading and unloading take no simulated time, and vans do not have to return
+to their starting nodes.
 
-| Группа | Сценарии | Узлы карты | Фургоны | Перекрытия |
+| Group | Scenarios | Road nodes | Vans | Road closures |
 |---|---:|---:|---:|---:|
 | Easy | 331 | 8 | 2 | 1 |
 | Medium | 330 | 24 | 3 | 1 |
 | Hard | 330 | 64 | 5 | 2 |
-| Контрольные примеры | 9 | 5 | 2 | 0–1 |
+| Control cases | 9 | 5 | 2 | 0–1 |
 
-Для обычных сценариев `period` обозначает период поездки, а целевой запас — распределение к следующему периоду. Срок в минутах отсчитывается от начала прогона. Сумма целевых запасов равна исходному запасу. События закрывают оба направления выбранной дороги, сохраняя возможность доехать через другие дороги. Погрузка и разгрузка мгновенные, зарядка автоматическая. Возврат на базу по умолчанию не требуется.
+## Run the benchmark
 
-## Быстрый запуск
-
-Нужен Python 3. Включены готовые входы, контрольные ответы, результаты и исходники. Команды ниже выполняются из папки, куда распаковали архив.
+Run these commands from `benchmarks_v2/` using Python 3.10 or later:
 
 ```bash
-python3 benchmarks_v2/benchmark.py evaluate benchmarks_v2/cases/edge_closure_detour.json benchmarks_v2/results/example_solution.json
-python3 benchmarks_v2/benchmark.py solve benchmarks_v2/cases/easy_morning_s11.json --output /tmp/scooter-solution.json
-python3 benchmarks_v2/benchmark.py run --solutions benchmarks_v2/results/solutions
-python3 -m unittest discover -s benchmarks_v2 -p 'test_*.py' -v
-```
-
-`benchmark.py run` записывает `results/baseline.csv` с двумя методами для каждого сценария. `no_op` ничего не перевозит. `greedy` строит допустимый план простым жадным методом и использует поиск по графу. Это ориентиры для сравнения, глобальный оптимум не рассчитывается. `generate.py` воспроизводит набор. Для своего набора используйте `generate.py --count 250 --output /tmp/scooter-cases` или `--seeds 101 202 303`. Манифест содержит SHA-256 каждого входа.
-
-## Пакетный запуск генетического решателя
-
-Из каталога `benchmarks_v2/`:
-
-```bash
+python3 make_baseline.py --cases cases --output results/baseline_explicit.csv
 python3 scooter_solver.py --cases cases --output results/ours \
   --time-limit 4 --restarts 8 --workers 10 --paths explicit --route-sheets
+python3 benchmark.py evaluate cases/edge_closure_detour.json \
+  results/ours/edge_closure_detour.json
+python3 -m unittest discover -s . -p 'test_*.py' -v
 ```
 
-Для отдельной таблицы без `edge_ids` используйте `--paths auto --output
-results/stops_only`. В основной таблице каждая остановка должна содержать
-`edge_ids`, в том числе `[]`, когда фургон уже находится в нужном узле.
-Сначала проверяется полнота решения, затем сравнивается пробег, а при равном
-пробеге — время завершения последнего фургона. Решатель написан на Python
-без сторонних библиотек.
+The main table requires an `edge_ids` list for every stop. For a separate
+stops-only table, use `--paths auto --output results/stops_only`. Generate its
+baseline with `python3 benchmark.py run --cases cases --output results/baseline.csv`.
+That baseline includes `no_op` and `greedy`; neither is an optimality claim.
 
-## Вход команды
+`generate.py` regenerates cases. Use `--count 250 --output /tmp/scooter-cases`
+for a custom dataset or `--seeds 101 202 303` for specific seeds. The manifest
+records a SHA-256 checksum for every case.
 
-| Поле | Значение |
+## Case format
+
+| Field | Meaning |
 |---|---|
-| `nodes` | Узлы графа с ID. Координаты, когда они есть, подходят для визуализации. |
-| `edges` | Направленные дороги с `id`, `from`, `to`, `distance_km` и `travel_minutes` по периодам `morning`, `daytime`, `evening`, `night`. Два направления имеют отдельные ID. |
-| `stations` | Парковки с `id`, `node_id`, `available` и `target`. Перекрёсток может не иметь парковки. |
-| `trucks` | `id`, `start_node_id`, `capacity`, `initial_load`. |
-| `events` | Перекрытия с временем `at_minute` от начала поездки и списком закрываемых `edge_ids`. Событие применяется до новых въездов на ребро в ту же минуту. |
-| `period`, `deadline_minutes` | Ключ весов графа и время, к которому нужно завершить поездки. |
+| `nodes` | Road junctions or station locations. Coordinates, when present, are for visualisation. |
+| `edges` | Directed roads with `id`, `from`, `to`, `distance_km`, and `travel_minutes` by period. Opposite directions have separate IDs. |
+| `stations` | Scooter stations with `id`, `node_id`, `available`, and `target`. Total stock equals the sum of all targets. |
+| `trucks` | Vans with `id`, `start_node_id`, `capacity`, and `initial_load`. |
+| `events` | Scheduled closures: `at_minute` and the list of affected `edge_ids`. A closure applies before any new entry at that minute. |
+| `period`, `deadline_minutes` | Travel-time key and the deadline measured from the start of the scenario. |
 
-Если ваш прототип использует имена из README проекта, соответствия такие: `stations → zones`, `available → current`, `trucks → vans`, `daytime → day`. При переименовании периода меняйте и ключи в `travel_minutes`.
+## Solution format
 
-### Как сдать маршрут оценщику
+Routes list stops in visit order. The evaluator unloads before loading at a
+stop. In explicit mode, specify every edge between the van's current node
+and the stop, or `[]` if it is already there.
 
 ```json
 {
   "routes": [
     {"truck_id": "v0", "stops": [
-      {"station_id": "a", "pickup": 6},
+      {"station_id": "a", "pickup": 6, "edge_ids": []},
       {"station_id": "d", "drop": 6, "edge_ids": ["A_X", "X_C", "C_D"]}
+    ]},
+    {"truck_id": "v1", "stops": [
+      {"station_id": "b", "pickup": 6, "edge_ids": []},
+      {"station_id": "d", "drop": 6, "edge_ids": ["B_D"]}
     ]}
   ]
 }
 ```
 
-Каждый фургон имеет одну запись в `routes`, а его остановки идут по порядку. На остановке сначала выполняется разгрузка, затем погрузка. При заданном `edge_ids` оценщик проверяет фактически заявленный путь, связность, время въезда на каждую дорогу и отсутствие перекрытия. Если поле опущено, оценщик сам находит самый быстрый путь, повторяя поиск из следующего узла при перекрытии. Фургон, уже въехавший на закрываемое ребро, доезжает до следующего узла. Чтобы проверить собственный маршрутизатор команды, передавайте его фактические пути с `edge_ids`. Автоматический режим измеряет план остановок с маршрутизатором оценщика.
+The evaluator checks connectivity and rejects entry to a closed road. A van
+already on the road can finish traversing it. Without `edge_ids`, the evaluator
+chooses the paths itself and may reroute around closures. Do not mix the two
+modes in one table. Explicit routes planned against the supplied closure
+schedule do not demonstrate replanning in response to an unexpected event.
 
-### Как читать результаты
+## Metrics
 
-- `makespan_minutes` — время завершения последнего фургона. Поездки моделируются параллельно.
-- `distance_km` — суммарная длина всех рёбер, по которым проехали фургоны. `vehicle_minutes` дополнительно показывает сумму времени фургонов.
-- `complete` — все остановки выполнены, все зоны достигли цели, фургоны пусты. `unmet_target` показывает оставшийся дефицит. Сравнивайте километры и минуты после проверки полноты плана.
-- `routes` содержит посещения и количество самокатов, фактические дороги с временем въезда и выезда, загрузку, невыполненные остановки и автоматические перестроения.
+- `complete`: all stops served, station targets met, and vans empty at the end.
+  `unmet_target` reports any remaining deficit.
+- `distance_km`: sum of the distances travelled by all vans. Compare this first,
+  after checking completeness.
+- `makespan_minutes`: time at which the last van finishes. Use this to break
+  distance ties. `vehicle_minutes` is the sum of all van travel times.
+- `routes`: evaluator replay, including visits, edge entry and exit times, van
+  loads, unserved stops, and reroutes.
 
-В контрольном сценарии `edge_closure_detour` два фургона везут по 6 самокатов. В минуту 1 закрывается X → D и обратное направление. Первый фургон заканчивает за **8 минут** через X → C → D, второй за **3 минуты**. Суммарный пробег **4,9 км**, дефицит **0**. Контрольный вариант без перекрытия заканчивается за **4 минуты** с пробегом **3,5 км**.
+The `edge_closure_detour` example above is complete: `X_D` closes at minute 1,
+so `v0` detours through `C` and finishes at minute 8; `v1` finishes at minute 3.
+The total distance is 4.9 km. Without the closure, the control case finishes
+in 4 minutes and covers 3.5 km.
